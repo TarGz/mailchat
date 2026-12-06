@@ -283,7 +283,10 @@ enum UpdateState {
     Idle,
     Checking,
     UpToDate,
-    Available { tag: String, url: String },
+    Available { tag: String, url: String, asset: Option<String> },
+    /// Downloading and swapping the bundle. Ends by relaunching, so it has no success state.
+    Installing,
+    InstallFailed(String),
 }
 
 impl App {
@@ -913,9 +916,10 @@ impl eframe::App for App {
         self.was_focused = focused;
         while let Ok(ev) = self.update_rx.try_recv() {
             self.update_state = match ev {
-                update::UpdateEvent::Latest { tag, url } if update::is_newer(&tag, update::VERSION) => UpdateState::Available { tag, url },
+                update::UpdateEvent::Latest { tag, url, asset } if update::is_newer(&tag, update::VERSION) => UpdateState::Available { tag, url, asset },
                 update::UpdateEvent::Latest { .. } => UpdateState::UpToDate,
                 update::UpdateEvent::Failed => UpdateState::Idle,
+                update::UpdateEvent::InstallFailed(e) => UpdateState::InstallFailed(e),
             };
         }
         if !self.sync_started && self.real_mode() {

@@ -1217,6 +1217,7 @@ impl App {
         self.page_header(ui, Icon::Key, "About", "Version, updates and what's new.");
         let _ = now;
         let mut check = false;
+        let mut install: Option<String> = None;
         let mut open_page: Option<String> = None;
         let state = self.update_state.clone();
         card(pal, ui, |ui| {
@@ -1232,14 +1233,32 @@ impl App {
                 });
             });
             match &state {
-                UpdateState::Available { tag, url } => {
+                UpdateState::Available { tag, url, asset } => {
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
                         ui.label(RichText::new(format!("MailChat {} is available.", tag.trim_start_matches('v'))).size(13.5).color(pal.blue));
+                        // Installing needs a bundle to replace. From a bare binary there is
+                        // nothing to swap, so only the page is offered.
+                        if asset.is_some() && crate::update::current_bundle().is_some() {
+                            if self.soft_button(ui, Some(Icon::ArrowRight), "Update and restart").clicked() {
+                                install = asset.clone();
+                            }
+                        }
                         if self.soft_button(ui, None, "Open release page").clicked() {
                             open_page = Some(url.clone());
                         }
                     });
+                }
+                UpdateState::Installing => {
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(RichText::new("Downloading the update. MailChat will restart on its own.").size(13.5).color(pal.muted));
+                    });
+                }
+                UpdateState::InstallFailed(e) => {
+                    ui.add_space(6.0);
+                    ui.label(RichText::new(format!("The update could not be installed: {e}")).size(13.0).color(pal.rust));
                 }
                 UpdateState::UpToDate => {
                     ui.add_space(4.0);
@@ -1270,6 +1289,10 @@ impl App {
         if check {
             self.update_state = UpdateState::Checking;
             crate::update::start(self.update_tx.clone(), ctx.clone());
+        }
+        if let Some(asset) = install {
+            self.update_state = UpdateState::Installing;
+            crate::update::install(asset, self.update_tx.clone(), ctx.clone());
         }
         if let Some(url) = open_page {
             if !url.is_empty() {

@@ -1,8 +1,18 @@
 // MailChat version. Must match `version` in app/Cargo.toml, which the binary reads.
 // Every commit bumps both together and adds an entry at the top of CHANGELOG.
-const VERSION = "0.5.2";
+const VERSION = "0.6.0";
 
 const CHANGELOG = [
+  {
+    version: "0.6.0",
+    date: "2026-12-06",
+    changes: [
+      "Update and restart: the About page now installs the update instead of only pointing at the release page. It downloads the zip, puts the new app in place of the running one and relaunches",
+      "The swap happens in the folder next to the app, never through /tmp: a rename across volumes fails, and the system temp folder is a different volume from your home",
+      "If the new app cannot be put in place, the old one is moved back: the Mac is never left without MailChat",
+      "The button only appears when the release has a build and MailChat is running from its .app; from a bare binary there is nothing to replace",
+    ],
+  },
   {
     version: "0.5.2",
     date: "2026-12-06",
