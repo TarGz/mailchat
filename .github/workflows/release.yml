@@ -1,0 +1,76 @@
+name: Release
+
+# Push a tag like v0.2.0 to build MailChat for Apple silicon and Intel, join both into one
+# universal app, zip it and attach it to a GitHub Release for that tag.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - name: Tag must match the app version
+        run: |
+          VERSION=$(grep -m1 '^version' app/Cargo.toml | cut -d '"' -f2)
+          JS=$(grep -m1 'const VERSION' version.js | cut -d '"' -f2)
+          echo "Cargo.toml $VERSION · version.js $JS · tag $GITHUB_REF_NAME"
+          [ "v$VERSION" = "$GITHUB_REF_NAME" ] || { echo "::error::tag $GITHUB_REF_NAME is not v$VERSION"; exit 1; }
+          [ "$JS" = "$VERSION" ] || { echo "::error::version.js says $JS, Cargo.toml says $VERSION"; exit 1; }
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+
+      - name: Build both architectures
+        working-directory: app
+        run: |
+          cargo build --release --target aarch64-apple-darwin
+          cargo build --release --target x86_64-apple-darwin
+
+      - name: Make MailChat.app (universal)
+        run: |
+          APP=MailChat.app
+          mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+          lipo -create -output "$APP/Contents/MacOS/MailChat" \
+            app/target/aarch64-apple-darwin/release/mailchat \
+            app/target/x86_64-apple-darwin/release/mailchat
+          cat > "$APP/Contents/Info.plist" <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleName</key><string>MailChat</string>
+            <key>CFBundleDisplayName</key><string>MailChat</string>
+            <key>CFBundleExecutable</key><string>MailChat</string>
+            <key>CFBundleIdentifier</key><string>app.mailchat.desktop</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>CFBundleShortVersionString</key><string>${VERSION}</string>
+            <key>CFBundleVersion</key><string>${VERSION}</string>
+            <key>LSMinimumSystemVersion</key><string>11.0</string>
+            <key>NSHighResolutionCapable</key><true/>
+          </dict>
+          </plist>
+          PLIST
+          # Ad-hoc seal (not a Developer ID signature): Apple silicon refuses to run a bundle without one.
+          codesign --force --deep --sign - "$APP"
+          ditto -c -k --keepParent "$APP" "MailChat-${VERSION}-macos-universal.zip"
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: MailChat-*-macos-universal.zip
+          body: |
+            MailChat ${{ env.VERSION }} for Mac (Apple silicon and Intel).
+
+            **First launch:** this build isn't signed with an Apple Developer ID, so macOS blocks it the first time.
+            1. Unzip, move **MailChat.app** to Applications.
+            2. Right-click (or Control-click) MailChat.app → **Open** → **Open**.
+            3. If macOS only offers *Done* / *Move to Trash*: open **System Settings → Privacy & Security**, scroll down to the message about MailChat and click **Open Anyway**.
+
+            After that it opens normally. Settings are shared between your Macs through iCloud Drive (MailChat/settings.json).

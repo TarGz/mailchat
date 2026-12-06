@@ -1,0 +1,29 @@
+# Build output
+app/target/
+app/shots/
+
+# macOS
+.DS_Store
+
+# Craft Anything workspace (study notes, captures and your screenshots: not part of MailChat)
+agent-session.jsonl
+build-activity.log
+investigation.cany/
+capture/
+checks/
+inbox/
+attachments/
+reference/
+feed.json
+craft.json
+questions.json
+usage.json
+pinned/
+
+# Reverse-engineering notes on the app this one was modelled after: local only.
+app/MECHANICS.md
+app/mechanics.json
+
+# Snapshots of real mail taken while debugging: never published.
+unread-snapshot-before-mark-all.json
+*-snapshot-*.json

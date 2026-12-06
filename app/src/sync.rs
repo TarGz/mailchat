@@ -1,0 +1,622 @@
+// Real IMAP accounts: settings on disk, passwords in the system keychain, sync on a background thread.
+use chrono::{DateTime, Duration, Local, TimeZone};
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+use std::sync::mpsc::Sender;
+
+const KEYCHAIN_SERVICE: &str = "mailchat-imap";
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct ImapAccount {
+    pub email: String,
+    #[serde(default)]
+    pub name: String,
+    pub host: String,
+    pub port: u16,
+    pub username: String,
+    /// Outgoing (SMTP) server; empty means the provider's usual one (see smtp_for).
+    #[serde(default)]
+    pub smtp_host: String,
+    #[serde(default)]
+    pub smtp_port: u16,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize, PartialEq)]
+pub struct SyncSettings {
+    /// 0 = only when asked.
+    pub interval_minutes: u32,
+    pub days: u32,
+    pub max_messages: u32,
+}
+
+impl Default for SyncSettings {
+    fn default() -> Self {
+        SyncSettings { interval_minutes: 5, days: 30, max_messages: 250 }
+    }
+}
+
+/// Banners for new mail. Defaults chosen so a fresh install is quiet but not silent:
+/// on, Primary only, no sound.
+#[derive(Clone, Copy, Serialize, Deserialize, PartialEq)]
+pub struct NotifySettings {
+    pub on: bool,
+    pub primary_only: bool,
+    pub sound: bool,
+}
+
+impl Default for NotifySettings {
+    fn default() -> Self {
+        NotifySettings { on: true, primary_only: true, sound: false }
+    }
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct Config {
+    #[serde(default)]
+    pub accounts: Vec<ImapAccount>,
+    #[serde(default)]
+    pub sync: SyncSettings,
+    #[serde(default)]
+    pub notify: NotifySettings,
+    /// Senders marked as spam: their new mail goes straight to Spam.
+    #[serde(default)]
+    pub spam_senders: Vec<String>,
+}
+
+/// Where settings.json lives: the MailChat folder in iCloud Drive when iCloud Drive is on
+/// (so every Mac signed in to the same iCloud account shares it), otherwise the local
+/// settings folder.
+pub fn config_path() -> Option<PathBuf> {
+    if let Some(home) = dirs::home_dir() {
+        let drive = home.join("Library/Mobile Documents/com~apple~CloudDocs");
+        // Only use iCloud Drive if it already exists: creating it ourselves would fake it.
+        if drive.is_dir() {
+            let dir = drive.join("MailChat");
+            if std::fs::create_dir_all(&dir).is_ok() {
+                return Some(dir.join("settings.json"));
+            }
+        }
+    }
+    dirs::config_dir().map(|d| d.join("mailchat").join("settings.json"))
+}
+
+/// What reading settings.json gave.
+pub enum Loaded {
+    Ok(Config),
+    /// No file yet (first run on any Mac).
+    Missing,
+    /// A file exists but can't be read yet: iCloud is still downloading it, or it is half-written.
+    Pending(String),
+}
+
+pub fn modified() -> Option<std::time::SystemTime> {
+    config_path().and_then(|p| std::fs::metadata(p).ok()).and_then(|m| m.modified().ok())
+}
+
+pub fn load_config() -> Loaded {
+    let Some(p) = config_path() else { return Loaded::Missing };
+    match std::fs::read_to_string(&p) {
+        Ok(s) => match serde_json::from_str::<Config>(&s) {
+            Ok(c) => {
+                eprintln!("[mailchat] settings loaded from {} ({} accounts)", p.display(), c.accounts.len());
+                Loaded::Ok(c)
+            }
+            Err(e) => {
+                eprintln!("[mailchat] settings at {} not readable yet: {e}", p.display());
+                Loaded::Pending(e.to_string())
+            }
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            // iCloud keeps a not-yet-downloaded file as ".settings.json.icloud"; ask for it.
+            let placeholder = p.with_file_name(".settings.json.icloud");
+            if placeholder.exists() {
+                eprintln!("[mailchat] settings at {} are still in iCloud; asking for a download", p.display());
+                let _ = std::process::Command::new("brctl").arg("download").arg(&p).spawn();
+                Loaded::Pending("iCloud is downloading the settings".into())
+            } else {
+                eprintln!("[mailchat] no settings yet at {}", p.display());
+                Loaded::Missing
+            }
+        }
+        Err(e) => {
+            eprintln!("[mailchat] settings at {} not readable: {e}", p.display());
+            Loaded::Pending(e.to_string())
+        }
+    }
+}
+
+/// Write the whole file (last write wins): to a temporary file first, then swapped in, so
+/// another Mac never reads half a file.
+pub fn save_config(c: &Config) -> Result<(), String> {
+    let p = config_path().ok_or("No settings folder on this computer")?;
+    if let Some(d) = p.parent() {
+        std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
+    }
+    let s = serde_json::to_string_pretty(c).map_err(|e| e.to_string())?;
+    let tmp = p.with_file_name("settings.json.tmp");
+    std::fs::write(&tmp, s).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, &p).map_err(|e| e.to_string())?;
+    eprintln!("[mailchat] settings saved to {} ({} accounts)", p.display(), c.accounts.len());
+    Ok(())
+}
+
+pub fn save_password(email: &str, password: &str) -> Result<(), String> {
+    keyring::Entry::new(KEYCHAIN_SERVICE, email)
+        .and_then(|e| e.set_password(password))
+        .map_err(|e| format!("Couldn't save the password in the keychain: {e}"))
+}
+
+/// Why a password couldn't be read: missing on this Mac (enter it again), or another keychain error.
+pub enum PwError {
+    Missing,
+    Other(String),
+}
+
+pub fn load_password(email: &str) -> Result<String, PwError> {
+    match keyring::Entry::new(KEYCHAIN_SERVICE, email).and_then(|e| e.get_password()) {
+        Ok(p) => Ok(p),
+        Err(keyring::Error::NoEntry) => Err(PwError::Missing),
+        Err(e) => Err(PwError::Other(format!("Keychain error: {e}"))),
+    }
+}
+
+pub fn delete_password(email: &str) {
+    if let Ok(e) = keyring::Entry::new(KEYCHAIN_SERVICE, email) {
+        let _ = e.delete_credential();
+    }
+}
+
+/// Providers offered as one-click presets in Settings → Accounts → Add mail account:
+/// name, IMAP server, port (all IMAP over TLS).
+pub const PROVIDERS: [(&str, &str, u16); 6] = [
+    ("Gmail", "imap.gmail.com", 993),
+    ("Infomaniak", "mail.infomaniak.com", 993),
+    ("iCloud", "imap.mail.me.com", 993),
+    ("Outlook", "outlook.office365.com", 993),
+    ("Yahoo", "imap.mail.yahoo.com", 993),
+    ("Fastmail", "imap.fastmail.com", 993),
+];
+
+/// Server presets for well-known providers (IMAP over TLS on port 993).
+pub fn guess_server(email: &str) -> Option<&'static str> {
+    let domain = email.rsplit('@').next()?.to_lowercase();
+    Some(match domain.as_str() {
+        "gmail.com" | "googlemail.com" => "imap.gmail.com",
+        "outlook.com" | "hotmail.com" | "live.com" | "msn.com" => "outlook.office365.com",
+        "icloud.com" | "me.com" | "mac.com" => "imap.mail.me.com",
+        "yahoo.com" | "yahoo.fr" => "imap.mail.yahoo.com",
+        "fastmail.com" | "fastmail.fm" => "imap.fastmail.com",
+        // Infomaniak: its own free domains, plus the domains known to be hosted there.
+        "ik.me" | "etik.com" | "ikmail.com" | "targz.fr" => "mail.infomaniak.com",
+        _ => return None,
+    })
+}
+
+pub struct Fetched {
+    pub uid: u32,
+    pub from_name: String,
+    pub from_addr: String,
+    pub to: String,
+    pub subject: String,
+    pub body: String,
+    pub received: DateTime<Local>,
+    pub seen: bool,
+    pub flagged: bool,
+    pub bulk: bool,
+    pub raw: std::sync::Arc<Vec<u8>>,
+}
+
+/// What one sync brought back for an account.
+pub struct SyncResult {
+    /// Inbox messages this Mac didn't have yet.
+    pub inbox_new: Vec<Fetched>,
+    /// Read / starred state of the Inbox messages this Mac already has (uid, seen, flagged).
+    pub inbox_flags: Vec<(u32, bool, bool)>,
+    /// Every Inbox message the server has in the download window: anything this Mac shows
+    /// in its Inbox that isn't here was archived, moved or deleted elsewhere.
+    pub inbox_uids: std::collections::HashSet<u32>,
+    /// Start of the download window.
+    pub since: DateTime<Local>,
+    /// Sent messages this Mac didn't have yet, and the Sent folder's name on the server.
+    pub sent_new: Vec<Fetched>,
+    pub sent_box: Option<String>,
+}
+
+/// A change made in MailChat that goes back to the server.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Change {
+    Seen(bool),
+    Flagged(bool),
+    Move(Dest),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Dest {
+    Archive,
+    Trash,
+    Spam,
+}
+
+impl Dest {
+    pub fn name(self) -> &'static str {
+        match self {
+            Dest::Archive => "Archive",
+            Dest::Trash => "Trash",
+            Dest::Spam => "Spam",
+        }
+    }
+}
+
+pub enum SyncEvent {
+    Done { email: String, result: SyncResult, connect_only: bool },
+    Failed { email: String, error: String, connect_only: bool },
+    /// A change sent to the server finished (error is None) or failed.
+    Changed { email: String, uids: Vec<u32>, change: Change, error: Option<String> },
+    /// A message from the outbox was sent (its raw text) or refused.
+    Sent { email: String, out_id: usize, result: Result<Vec<u8>, String> },
+}
+
+fn connect(a: &ImapAccount, password: &str) -> Result<imap::Session<native_tls::TlsStream<std::net::TcpStream>>, String> {
+    let tls = native_tls::TlsConnector::builder().build().map_err(|e| e.to_string())?;
+    let client = imap::connect((a.host.as_str(), a.port), a.host.as_str(), &tls).map_err(|e| format!("Couldn't reach {}:{} — {e}", a.host, a.port))?;
+    client.login(&a.username, password).map_err(|e| format!("Sign-in refused: {}", e.0))
+}
+
+/// Start a sync (or, with connect_only, just a sign-in test) on its own thread.
+/// known_inbox / known_sent are the server ids this Mac already has, so only new mail is downloaded.
+pub fn start(
+    account: ImapAccount,
+    password: String,
+    settings: SyncSettings,
+    connect_only: bool,
+    known_inbox: std::collections::HashSet<u32>,
+    known_sent: std::collections::HashSet<u32>,
+    tx: Sender<SyncEvent>,
+    ctx: eframe::egui::Context,
+) {
+    std::thread::spawn(move || {
+        let email = account.email.clone();
+        let ev = match fetch(&account, &password, settings, connect_only, &known_inbox, &known_sent) {
+            Ok(result) => {
+                if !connect_only {
+                    eprintln!(
+                        "[mailchat] {email}: synced · {} new in Inbox · {} read/star states · {} in server Inbox window · {} new in Sent ({})",
+                        result.inbox_new.len(),
+                        result.inbox_flags.len(),
+                        result.inbox_uids.len(),
+                        result.sent_new.len(),
+                        result.sent_box.as_deref().unwrap_or("no Sent folder found")
+                    );
+                }
+                SyncEvent::Done { email, result, connect_only }
+            }
+            Err(error) => {
+                eprintln!("[mailchat] {email}: sync failed: {error}");
+                SyncEvent::Failed { email, error, connect_only }
+            }
+        };
+        let _ = tx.send(ev);
+        ctx.request_repaint();
+    });
+}
+
+/// Send one change for some messages of one folder to the server, on its own thread.
+pub fn send_change(account: ImapAccount, password: String, mailbox: String, uids: Vec<u32>, change: Change, tx: Sender<SyncEvent>, ctx: eframe::egui::Context) {
+    std::thread::spawn(move || {
+        let error = apply_change(&account, &password, &mailbox, &uids, change).err();
+        match &error {
+            None => eprintln!("[mailchat] {}: server updated · {change:?} · {} message(s) in {mailbox}", account.email, uids.len()),
+            Some(e) => eprintln!("[mailchat] {}: server update failed · {change:?} · {e}", account.email),
+        }
+        let _ = tx.send(SyncEvent::Changed { email: account.email.clone(), uids, change, error });
+        ctx.request_repaint();
+    });
+}
+
+fn apply_change(a: &ImapAccount, password: &str, mailbox: &str, uids: &[u32], change: Change) -> Result<(), String> {
+    let mut session = connect(a, password)?;
+    let set = uids.iter().map(|u| u.to_string()).collect::<Vec<_>>().join(",");
+    let result = (|| -> Result<(), String> {
+        match change {
+            Change::Seen(_) | Change::Flagged(_) => {
+                session.select(mailbox).map_err(|e| format!("{mailbox}: {e}"))?;
+                let q = match change {
+                    Change::Seen(true) => "+FLAGS.SILENT (\\Seen)",
+                    Change::Seen(false) => "-FLAGS.SILENT (\\Seen)",
+                    Change::Flagged(true) => "+FLAGS.SILENT (\\Flagged)",
+                    _ => "-FLAGS.SILENT (\\Flagged)",
+                };
+                session.uid_store(&set, q).map_err(|e| e.to_string())?;
+            }
+            Change::Move(dest) => {
+                let target = find_box(&mut session, dest_kind(dest)).ok_or(format!("No {} folder on the server", dest.name()))?;
+                session.select(mailbox).map_err(|e| format!("{mailbox}: {e}"))?;
+                if session.uid_mv(&set, &target).is_err() {
+                    // Servers without MOVE: copy, mark deleted, expunge.
+                    session.uid_copy(&set, &target).map_err(|e| e.to_string())?;
+                    session.uid_store(&set, "+FLAGS.SILENT (\\Deleted)").map_err(|e| e.to_string())?;
+                    session.expunge().map_err(|e| e.to_string())?;
+                }
+            }
+        }
+        Ok(())
+    })();
+    let _ = session.logout();
+    result
+}
+
+#[derive(Clone, Copy)]
+enum BoxKind {
+    Sent,
+    Archive,
+    Trash,
+    Junk,
+}
+
+fn dest_kind(d: Dest) -> BoxKind {
+    match d {
+        Dest::Archive => BoxKind::Archive,
+        Dest::Trash => BoxKind::Trash,
+        Dest::Spam => BoxKind::Junk,
+    }
+}
+
+/// Find a special folder: by the flag the server gives it (\Sent, \Archive, \Trash, \Junk, or
+/// Gmail's \All for archiving), else by the usual names.
+fn find_box(session: &mut imap::Session<native_tls::TlsStream<std::net::TcpStream>>, kind: BoxKind) -> Option<String> {
+    let names = session.list(Some(""), Some("*")).ok()?;
+    let (flags, words): (&[&str], &[&str]) = match kind {
+        BoxKind::Sent => (&["\\sent"], &["sent", "sent items", "sent messages", "sent mail", "envoyés", "messages envoyés"]),
+        BoxKind::Archive => (&["\\archive", "\\all"], &["archive", "archives", "all mail"]),
+        BoxKind::Trash => (&["\\trash"], &["trash", "deleted items", "deleted messages", "bin", "corbeille"]),
+        BoxKind::Junk => (&["\\junk"], &["junk", "spam", "junk e-mail", "junk email", "pourriel"]),
+    };
+    for flag in flags {
+        for n in names.iter() {
+            let has = n.attributes().iter().any(|a| match a {
+                imap::types::NameAttribute::Custom(c) => c.to_lowercase() == *flag,
+                _ => false,
+            });
+            if has {
+                return Some(n.name().to_string());
+            }
+        }
+    }
+    for n in names.iter() {
+        let full = n.name().to_lowercase();
+        let leaf = full.rsplit(|c| c == '/' || c == '.').next().unwrap_or(&full).to_string();
+        if words.contains(&leaf.as_str()) {
+            return Some(n.name().to_string());
+        }
+    }
+    None
+}
+
+fn parse_fetch(f: &imap::types::Fetch, own: &str) -> Option<Fetched> {
+    let uid = f.uid?;
+    let raw = f.body().unwrap_or_default();
+    let msg = mail_parser::MessageParser::default().parse(raw)?;
+    let (from_name, from_addr) = msg
+        .from()
+        .and_then(|a| a.first())
+        .map(|x| {
+            let addr = x.address().unwrap_or("").to_string();
+            let name = x.name().map(|n| n.to_string()).unwrap_or_else(|| addr.split('@').next().unwrap_or("").to_string());
+            (name, addr)
+        })
+        .unwrap_or_else(|| ("(unknown sender)".into(), String::new()));
+    let to = msg.to().and_then(|a| a.first()).and_then(|x| x.address()).unwrap_or(own).to_string();
+    let received = f
+        .internal_date()
+        .map(|d| d.with_timezone(&Local))
+        .or_else(|| msg.date().and_then(|d| Local.timestamp_opt(d.to_timestamp(), 0).single()))
+        .unwrap_or_else(Local::now);
+    let flags = f.flags();
+    Some(Fetched {
+        uid,
+        from_name,
+        from_addr: from_addr.to_lowercase(),
+        to,
+        subject: msg.subject().unwrap_or("(no subject)").to_string(),
+        body: msg.body_text(0).map(|b| b.trim().to_string()).unwrap_or_default(),
+        received,
+        seen: flags.iter().any(|f| matches!(f, imap::types::Flag::Seen)),
+        flagged: flags.iter().any(|f| matches!(f, imap::types::Flag::Flagged)),
+        bulk: msg.header("List-Unsubscribe").is_some() || msg.header("Precedence").is_some(),
+        raw: std::sync::Arc::new(raw.to_vec()),
+    })
+}
+
+type Session = imap::Session<native_tls::TlsStream<std::net::TcpStream>>;
+
+/// The newest `keep` messages of the selected folder since `since`: download the ones not in
+/// `known`, and read the flags of the ones that are.
+fn fetch_folder(session: &mut Session, since: &str, keep: usize, known: &std::collections::HashSet<u32>, own: &str) -> Result<(Vec<Fetched>, Vec<(u32, bool, bool)>, std::collections::HashSet<u32>), String> {
+    let mut uids: Vec<u32> = session.uid_search(format!("SINCE {since}")).map_err(|e| format!("Search failed: {e}"))?.into_iter().collect();
+    uids.sort_unstable();
+    let all: std::collections::HashSet<u32> = uids.iter().copied().collect();
+    if uids.len() > keep {
+        uids = uids[uids.len() - keep..].to_vec();
+    }
+    let (have, missing): (Vec<u32>, Vec<u32>) = uids.into_iter().partition(|u| known.contains(u));
+    let mut new = Vec::new();
+    for chunk in missing.chunks(50) {
+        let set = chunk.iter().map(|u| u.to_string()).collect::<Vec<_>>().join(",");
+        let fetches = session.uid_fetch(set, "(UID FLAGS INTERNALDATE BODY.PEEK[])").map_err(|e| format!("Download failed: {e}"))?;
+        new.extend(fetches.iter().filter_map(|f| parse_fetch(f, own)));
+    }
+    let mut flags = Vec::new();
+    for chunk in have.chunks(200) {
+        let set = chunk.iter().map(|u| u.to_string()).collect::<Vec<_>>().join(",");
+        let fetches = session.uid_fetch(set, "(UID FLAGS)").map_err(|e| format!("Reading flags failed: {e}"))?;
+        for f in fetches.iter() {
+            if let Some(uid) = f.uid {
+                let fl = f.flags();
+                flags.push((uid, fl.iter().any(|x| matches!(x, imap::types::Flag::Seen)), fl.iter().any(|x| matches!(x, imap::types::Flag::Flagged))));
+            }
+        }
+    }
+    Ok((new, flags, all))
+}
+
+fn fetch(
+    a: &ImapAccount,
+    password: &str,
+    s: SyncSettings,
+    connect_only: bool,
+    known_inbox: &std::collections::HashSet<u32>,
+    known_sent: &std::collections::HashSet<u32>,
+) -> Result<SyncResult, String> {
+    let mut session = connect(a, password)?;
+    session.select("INBOX").map_err(|e| format!("Inbox folder not found: {e}"))?;
+    let since_dt = Local::now() - Duration::days(s.days as i64);
+    let mut result = SyncResult {
+        inbox_new: vec![],
+        inbox_flags: vec![],
+        inbox_uids: Default::default(),
+        since: since_dt,
+        sent_new: vec![],
+        sent_box: None,
+    };
+    if connect_only {
+        let _ = session.logout();
+        return Ok(result);
+    }
+    let since = since_dt.format("%d-%b-%Y").to_string();
+    let (new, flags, all) = fetch_folder(&mut session, &since, s.max_messages as usize, known_inbox, &a.email)?;
+    result.inbox_new = new;
+    result.inbox_flags = flags;
+    result.inbox_uids = all;
+    // Sent: the same window, half as many messages.
+    if let Some(sent) = find_box(&mut session, BoxKind::Sent) {
+        if session.select(&sent).is_ok() {
+            if let Ok((new, _, _)) = fetch_folder(&mut session, &since, (s.max_messages as usize / 2).max(50), known_sent, &a.email) {
+                result.sent_new = new;
+            }
+        }
+        result.sent_box = Some(sent);
+    }
+    let _ = session.logout();
+    Ok(result)
+}
+
+// ---------------- sending (SMTP) ----------------
+
+/// The outgoing server for a known incoming one: (host, port). 465 = SSL/TLS, 587 = STARTTLS.
+pub fn smtp_preset(imap_host: &str) -> Option<(&'static str, u16)> {
+    Some(match imap_host {
+        "imap.gmail.com" => ("smtp.gmail.com", 465),
+        "mail.infomaniak.com" => ("mail.infomaniak.com", 465),
+        "imap.mail.me.com" => ("smtp.mail.me.com", 587),
+        "outlook.office365.com" => ("smtp.office365.com", 587),
+        "imap.mail.yahoo.com" => ("smtp.mail.yahoo.com", 465),
+        "imap.fastmail.com" => ("smtp.fastmail.com", 465),
+        _ => return None,
+    })
+}
+
+/// The account's outgoing server: what was saved, else the provider's, else imap.→smtp. on 465.
+pub fn smtp_for(a: &ImapAccount) -> (String, u16) {
+    if !a.smtp_host.trim().is_empty() {
+        return (a.smtp_host.trim().to_string(), if a.smtp_port == 0 { 465 } else { a.smtp_port });
+    }
+    match smtp_preset(&a.host) {
+        Some((h, p)) => (h.to_string(), p),
+        None => (a.host.replacen("imap.", "smtp.", 1), 465),
+    }
+}
+
+/// One message to send.
+pub struct OutMail {
+    pub from_name: String,
+    pub to: String,
+    pub cc: String,
+    pub bcc: String,
+    pub subject: String,
+    pub body: String,
+    pub attachments: Vec<std::path::PathBuf>,
+    /// Message-ID of the mail being answered, without the angle brackets.
+    pub in_reply_to: Option<String>,
+}
+
+fn mailboxes(list: &str) -> Result<Vec<lettre::message::Mailbox>, String> {
+    list.split(',')
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.parse::<lettre::message::Mailbox>().map_err(|e| format!("“{s}” isn't a valid address ({e})")))
+        .collect()
+}
+
+fn build_mail(a: &ImapAccount, m: &OutMail) -> Result<lettre::Message, String> {
+    use lettre::message::{header::ContentType, Attachment, MultiPart, SinglePart};
+    let from_addr = a.email.parse().map_err(|e| format!("Your address “{}” isn't valid ({e})", a.email))?;
+    let name = if m.from_name.trim().is_empty() { None } else { Some(m.from_name.trim().to_string()) };
+    let mut b = lettre::Message::builder().from(lettre::message::Mailbox::new(name, from_addr)).subject(m.subject.clone());
+    for mb in mailboxes(&m.to)? {
+        b = b.to(mb);
+    }
+    for mb in mailboxes(&m.cc)? {
+        b = b.cc(mb);
+    }
+    for mb in mailboxes(&m.bcc)? {
+        b = b.bcc(mb);
+    }
+    if let Some(id) = &m.in_reply_to {
+        b = b.in_reply_to(format!("<{id}>")).references(format!("<{id}>"));
+    }
+    if m.attachments.is_empty() {
+        return b.header(ContentType::TEXT_PLAIN).body(m.body.clone()).map_err(|e| e.to_string());
+    }
+    let mut parts = MultiPart::mixed().singlepart(SinglePart::plain(m.body.clone()));
+    for p in &m.attachments {
+        let data = std::fs::read(p).map_err(|e| format!("Couldn't read the attachment {}: {e}", p.display()))?;
+        let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "attachment".into());
+        let ct = ContentType::parse("application/octet-stream").map_err(|e| e.to_string())?;
+        parts = parts.singlepart(Attachment::new(name).body(data, ct));
+    }
+    b.multipart(parts).map_err(|e| e.to_string())
+}
+
+/// Send one message on its own thread, then keep a copy in the server's Sent folder (Gmail
+/// keeps one by itself).
+pub fn send_mail(account: ImapAccount, password: String, mail: OutMail, out_id: usize, tx: Sender<SyncEvent>, ctx: eframe::egui::Context) {
+    std::thread::spawn(move || {
+        let result = deliver(&account, &password, &mail);
+        match &result {
+            Ok(_) => eprintln!("[mailchat] {}: sent “{}” via {}:{}", account.email, mail.subject, smtp_for(&account).0, smtp_for(&account).1),
+            Err(e) => eprintln!("[mailchat] {}: sending failed: {e}", account.email),
+        }
+        if let Ok(raw) = &result {
+            if account.host != "imap.gmail.com" {
+                let saved = connect(&account, &password).and_then(|mut s| {
+                    let sent = find_box(&mut s, BoxKind::Sent).ok_or("no Sent folder")?;
+                    s.append_with_flags(&sent, raw, &[imap::types::Flag::Seen]).map_err(|e| e.to_string())?;
+                    let _ = s.logout();
+                    Ok(sent)
+                });
+                match saved {
+                    Ok(b) => eprintln!("[mailchat] {}: copy saved in {b}", account.email),
+                    Err(e) => eprintln!("[mailchat] {}: couldn't save a copy in Sent: {e}", account.email),
+                }
+            }
+        }
+        let _ = tx.send(SyncEvent::Sent { email: account.email.clone(), out_id, result });
+        ctx.request_repaint();
+    });
+}
+
+fn deliver(a: &ImapAccount, password: &str, m: &OutMail) -> Result<Vec<u8>, String> {
+    use lettre::transport::smtp::authentication::Credentials;
+    use lettre::Transport;
+    let msg = build_mail(a, m)?;
+    let (host, port) = smtp_for(a);
+    let builder = if port == 465 { lettre::SmtpTransport::relay(&host) } else { lettre::SmtpTransport::starttls_relay(&host) }
+        .map_err(|e| format!("Outgoing server {host}: {e}"))?;
+    let transport = builder
+        .port(port)
+        .credentials(Credentials::new(a.username.clone(), password.to_string()))
+        .timeout(Some(std::time::Duration::from_secs(30)))
+        .build();
+    transport.send(&msg).map_err(|e| format!("{host}:{port} refused it: {e}"))?;
+    Ok(msg.formatted())
+}

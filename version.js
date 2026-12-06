@@ -1,0 +1,91 @@
+// MailChat version. Must match `version` in app/Cargo.toml, which the binary reads.
+// Every commit bumps both together and adds an entry at the top of CHANGELOG.
+const VERSION = "0.5.1";
+
+const CHANGELOG = [
+  {
+    version: "0.5.1",
+    date: "2026-12-06",
+    changes: [
+      "Mark all as read can be undone, Targz, 2026-12-06. It had no Undo, and since changes now reach the server one click marked a whole mailbox read everywhere, with no way back",
+      "The Undo puts the flag back only on the messages the click actually changed, never on the ones that were already read",
+      "The toast says how many were marked instead of Everything is read, and says nothing to undo when there was nothing unread",
+    ],
+  },
+  {
+    version: "0.5.0",
+    date: "2026-12-06",
+    changes: [
+      "The mail is kept on this Mac between launches: the app opens on the messages it already has instead of an empty list",
+      "A sync now downloads only what is new. Before, the already-known UID check read the in-memory list, which was empty at launch, so every launch pulled the whole window again",
+      "The cache lives in the system cache folder, never in iCloud Drive: settings follow you between Macs, mail should not cross the network",
+      "Written through a temporary file and a rename, so an interrupted write leaves the previous cache rather than an unreadable one",
+      "The raw source of a message is not cached; it is fetched again when that message is opened",
+      "Sidebar: Memory & Preferences is now just Memory, which is what fits",
+    ],
+  },
+  {
+    version: "0.4.1",
+    date: "2026-12-06",
+    changes: [
+      "Settings were cut off on the right: the sidebar, gutters and page asked for 1148px in a window that opens at 940",
+      "Sidebar 240 → 196, page gutters 44 → 26, and the page now follows the window width instead of demanding 820",
+      "Page titles 27 → 21, their icons 30 → 24, less air under the header",
+      "Notification permission is asked on the first frame, not during startup, and the completion blocks are kept alive — before this the request never reached macOS and the app never appeared in System Settings",
+    ],
+  },
+  {
+    version: "0.4.0",
+    date: "2026-12-06",
+    changes: [
+      "macOS notifications for new mail: one banner for one message, a counted banner when several land together",
+      "Notifications go through UserNotifications.framework, not the old NSUserNotification path: the app registers itself, so it appears in System Settings → Notifications and can be allowed or refused there",
+      "Settings → Notifications shows what macOS actually decided, with Ask macOS and Open System Settings",
+      "Settings → Notifications: Notify about new mail, Primary only, Play a sound",
+      "The first sync of an account never notifies, and spam never does",
+      "Banners need MailChat to run from a signed .app bundle; outside one every notification call is a no-op instead of a crash, so cargo run still works",
+    ],
+  },
+  {
+    version: "0.3.0",
+    date: "2026-12-06",
+    changes: [
+      "Mail is sent for real: SMTP over TLS through lettre, server preset derived from the IMAP host, Undo until the message is handed over",
+      "Archive, delete, read and star go back to the server instead of staying on this Mac, with the move held until the Undo window has passed",
+      "Sent mail is read back from the Sent folder on each sync",
+      "Sending server shown per account in Settings → Accounts, with Change to override host and port",
+    ],
+  },
+  {
+    version: "0.2.1",
+    date: "2026-12-06",
+    changes: [
+      "App icon: the chat glyph from the TARGZ charte, black plate, white bubbles, channel split (app/assets/icon.png, and MailChat.icns for the bundle)",
+      "The window and Dock icon are set from it at launch",
+    ],
+  },
+  {
+    version: "0.2.0",
+    date: "2026-12-05",
+    changes: [
+      "App renamed MailChat (menu bar, About, window title, settings folder, keychain service)",
+      "Version shown in Settings → About, read from the build",
+      "Settings shared between Macs through iCloud Drive (MailChat/settings.json), reloaded when the window comes back to the front; local folder when iCloud Drive is off",
+      "Accounts whose password is missing on this Mac ask for it again in Settings → Accounts",
+      "Update check against GitHub Releases on launch and from Settings → About, with a button to open the release page",
+      "GitHub Actions workflow: universal MailChat.app zip attached to a release for each v* tag",
+      "Infomaniak server preset (mail.infomaniak.com, port 993) for ik.me, etik.com, ikmail.com and targz.fr, with a hint in the add-account form",
+    ],
+  },
+  {
+    version: "0.1.0",
+    date: "2026-12-04",
+    changes: [
+      "First build: native mail client with IMAP accounts, Today / Primary / Orders / Other, snooze, spam, original view, reply screen with Before sending panel, mailbox menu, Mac menu bar",
+    ],
+  },
+];
+
+if (typeof module !== "undefined") {
+  module.exports = { VERSION, CHANGELOG };
+}
