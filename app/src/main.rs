@@ -193,7 +193,6 @@ struct Compose {
     reply_to: Option<usize>,
     hide_context: bool,
     show_full: bool,
-    editing_to: bool,
     focus_body: bool,
 }
 
@@ -260,6 +259,19 @@ struct App {
     // update check
     /// What macOS says about notifications. Read once, not every frame: the query blocks.
     notify_status: Option<notify::Status>,
+    /// Show every message this sender wrote today, instead of the one that was opened.
+    /// Off on every open: a thread here groups by sender and day, so entering it on a click
+    /// drops you on somebody else's mail.
+    thread_view: bool,
+    /// The sender page, by address. Set it and the reader gives way to it.
+    sender_open: Option<String>,
+    /// The recipient being typed, before it becomes a chip. compose.to holds the committed
+    /// ones, so sending and the outbox see the same string they always did.
+    to_draft: String,
+    /// Where the completion list was drawn last frame. Pressing a row takes the focus off the
+    /// field, which used to close the list before the click landed; keeping it open while the
+    /// pointer is inside this rectangle is what makes a suggestion clickable at all.
+    to_list: Rect,
     /// Asked once, on the first frame: during App::new the app has not finished launching
     /// and UserNotifications quietly drops the request.
     notify_asked: bool,
@@ -382,6 +394,10 @@ impl App {
             sync_tx,
             sync_rx,
             notify_status: None,
+            thread_view: false,
+            sender_open: None,
+            to_draft: String::new(),
+            to_list: Rect::NOTHING,
             notify_asked: false,
             last_auto_sync: 0.0,
             sync_started: false,
@@ -680,6 +696,8 @@ impl App {
         self.show_source = false;
         self.selected = Some(id);
         self.open = Some(id);
+        self.thread_view = false;
+        self.sender_open = None;
         let thread = self.thread(id);
         self.set_unread(&thread, false);
     }
@@ -854,6 +872,20 @@ fn icon_button(ui: &mut Ui, pal: Pal, icon: Icon, size: f32, filled: bool) -> Re
     })
 }
 
+/// One suggestion. Returns true when it was clicked.
+fn completion_row(ui: &mut egui::Ui, pal: &Pal, name: &str, addr: &str) -> bool {
+    let shown = if name.is_empty() { addr.to_string() } else { format!("{name}  ·  {addr}") };
+    let g = ui.fonts(|f| f.layout_no_wrap(shown, FontId::proportional(13.0), pal.ink));
+    let w = ui.available_width().max(g.size().x + 20.0);
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, 26.0), Sense::click());
+    if resp.hovered() {
+        ui.painter().rect_filled(rect, 7.0, pal.hover);
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    ui.painter().galley(pos2(rect.left() + 8.0, rect.center().y - g.size().y / 2.0), g, pal.ink);
+    resp.clicked()
+}
+
 fn soft_shadow() -> egui::epaint::Shadow {
     egui::epaint::Shadow { offset: vec2(0.0, 1.0), blur: 8.0, spread: 0.0, color: Color32::from_black_alpha(10) }
 }
@@ -1018,7 +1050,9 @@ impl eframe::App for App {
                 return;
             }
             self.top_bar(ui);
-            if self.open.is_some() {
+            if self.sender_open.is_some() {
+                self.sender_page(ui, now, t);
+            } else if self.open.is_some() {
                 self.reader(ui, now, t);
             } else {
                 self.home(ui, now, t);
@@ -1907,7 +1941,7 @@ impl App {
         let mut job = LayoutJob::default();
         job.append(&m.subject, 0.0, TextFormat { font_id: FontId::proportional(14.0), color: pal.ink, ..Default::default() });
         // Only the start of the body can fit on one line: don't lay out the whole message.
-        let head: String = m.body.chars().take(300).collect();
+        let head: String = mail::readable(&m.body.chars().take(600).collect::<String>()).chars().take(300).collect();
         let snippet: String = head.split_whitespace().collect::<Vec<_>>().join(" ");
         job.append(&snippet, 10.0, TextFormat { font_id: FontId::proportional(13.0), color: pal.muted, ..Default::default() });
         job.wrap.max_width = (right_edge - sx).max(40.0);
@@ -1998,6 +2032,103 @@ impl App {
     }
 
     // ---------------- reader ----------------
+    /// Everything this app knows about one correspondent: who they are, how much you have
+    /// written to each other, and every message of theirs still on this Mac. Built only
+    /// from the mail already here — no address book, no permission to ask for.
+    fn sender_page(&mut self, ui: &mut Ui, now: DateTime<Local>, t: f64) {
+        let pal = self.pal();
+        let Some(addr) = self.sender_open.clone() else { return };
+        let col = self.column_rect(ui);
+        let mut ui = ui.child_ui(col, egui::Layout::top_down(egui::Align::Min), None);
+        ui.add_space(16.0);
+
+        let mut from_them: Vec<usize> = Vec::new();
+        let mut to_them = 0usize;
+        let (mut unread, mut starred) = (0usize, 0usize);
+        let mut name = addr.clone();
+        let (mut first, mut last): (Option<DateTime<Local>>, Option<DateTime<Local>>) = (None, None);
+        for m in self.msgs.iter() {
+            if m.from_addr == addr {
+                if !m.from_name.is_empty() {
+                    name = m.from_name.clone();
+                }
+                if m.unread {
+                    unread += 1;
+                }
+                if m.starred {
+                    starred += 1;
+                }
+                first = Some(first.map_or(m.received, |f: DateTime<Local>| f.min(m.received)));
+                last = Some(last.map_or(m.received, |l: DateTime<Local>| l.max(m.received)));
+                from_them.push(m.id);
+            } else if m.folder == Folder::Sent && m.to.to_lowercase().contains(&addr) {
+                to_them += 1;
+            }
+        }
+        from_them.sort_by_key(|id| std::cmp::Reverse(self.idx(*id).map(|i| self.msgs[i].received)));
+
+        ui.horizontal(|ui| {
+            if icon_button(ui, pal, Icon::ChevronLeft, 30.0, true).on_hover_text("Back").clicked() {
+                self.sender_open = None;
+            }
+            ui.add_space(4.0);
+            let (r, _) = ui.allocate_exact_size(Vec2::splat(44.0), Sense::hover());
+            paint_avatar(ui.painter(), r.center(), 17.0, &name, None, pal.card);
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                bold(ui, &name, 22.0, pal.ink);
+                ui.label(RichText::new(&addr).size(13.0).color(pal.muted));
+            });
+        });
+        ui.add_space(16.0);
+
+        egui::Frame::none().fill(pal.card).rounding(16.0).shadow(soft_shadow()).inner_margin(egui::Margin::symmetric(18.0, 14.0)).show(&mut ui, |ui| {
+            ui.set_width(ui.available_width());
+            let line = |ui: &mut Ui, k: &str, v: String| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(k).size(13.0).color(pal.muted));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(RichText::new(v).size(13.5).color(pal.ink));
+                    });
+                });
+                ui.add_space(5.0);
+            };
+            line(ui, "Messages from them", format!("{}", from_them.len()));
+            line(ui, "Messages you sent them", format!("{to_them}"));
+            if unread > 0 {
+                line(ui, "Unread", format!("{unread}"));
+            }
+            if starred > 0 {
+                line(ui, "Starred", format!("{starred}"));
+            }
+            if let (Some(f), Some(l)) = (first, last) {
+                line(ui, "First message", fmt_when(f));
+                line(ui, "Last message", fmt_when(l));
+            }
+            if let Some(b) = self.memories.get(&addr) {
+                line(ui, "Learned category", b.name().to_string());
+            }
+            if self.cfg.spam_senders.iter().any(|a| a == &addr) {
+                line(ui, "Marked as spam", "yes, their mail goes to Spam".into());
+            }
+        });
+
+        ui.add_space(18.0);
+        bold(&mut ui, &format!("{} messages", from_them.len()), 15.0, pal.ink);
+        ui.add_space(8.0);
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(&mut ui, |ui| {
+            egui::Frame::none().fill(pal.card).rounding(18.0).shadow(soft_shadow()).inner_margin(egui::Margin::symmetric(0.0, 6.0)).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing.y = 0.0;
+                for id in &from_them {
+                    self.list_row(ui, *id, 1, t);
+                }
+            });
+            ui.add_space(24.0);
+        });
+        let _ = now;
+    }
+
     fn reader(&mut self, ui: &mut Ui, now: DateTime<Local>, t: f64) {
         let pal = self.pal();
         let Some(id) = self.open else { return };
@@ -2038,10 +2169,20 @@ impl App {
         let mut body = ui.child_ui(col, egui::Layout::top_down(egui::Align::Min), None);
         let thread = self.thread(id);
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(&mut body, |ui| {
-            if thread.len() > 1 {
+            if thread.len() > 1 && self.thread_view {
                 self.bubbles(ui, &thread);
             } else {
                 self.message_card(ui, id, true);
+                // The way into the sender view, and the only way: a line under the message.
+                if thread.len() > 1 {
+                    ui.add_space(10.0);
+                    let n = thread.len() - 1;
+                    let who = self.msgs[self.idx(id).unwrap()].from_name.clone();
+                    let label = format!("{n} other message{} from {who} today", if n > 1 { "s" } else { "" });
+                    if ui.add(egui::Label::new(RichText::new(label).size(13.0).color(pal.blue)).sense(Sense::click())).clicked() {
+                        self.thread_view = true;
+                    }
+                }
             }
             ui.add_space(20.0);
         });
@@ -2133,6 +2274,7 @@ impl App {
 
     fn body_text(&self, ui: &mut Ui, body: &str) {
         let pal = self.pal();
+        let body = mail::readable(body);
         for para in body.split("\n\n") {
             let text = para.trim();
             if text.is_empty() {
@@ -2317,13 +2459,22 @@ impl App {
             ui.add_space(8.0);
             hline(ui, pal.faint);
             ui.add_space(14.0);
+            let mut open_sender = false;
             ui.horizontal(|ui| {
-                let (r, _) = ui.allocate_exact_size(Vec2::splat(40.0), Sense::hover());
+                let (r, resp) = ui.allocate_exact_size(Vec2::splat(40.0), Sense::click());
                 paint_avatar(ui.painter(), r.center(), 15.0, &m.from_name, None, pal.card);
+                if resp.on_hover_text("About this sender").clicked() {
+                    open_sender = true;
+                }
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 2.0;
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(&m.from_name).size(14.0).strong());
+                        if ui.add(egui::Label::new(RichText::new(&m.from_name).size(14.0).strong()).sense(Sense::click()))
+                            .on_hover_text("About this sender")
+                            .clicked()
+                        {
+                            open_sender = true;
+                        }
                         if m.attention == Some("Payment failed") || m.folder == Folder::Spam {
                             ui.label(RichText::new("⚠").size(12.0).color(Color32::from_rgb(0xC8, 0x3A, 0x2E)));
                         }
@@ -2332,6 +2483,9 @@ impl App {
                     ui.label(RichText::new(format!("{to}, {}", m.from_addr)).size(12.5).color(pal.muted));
                 });
             });
+            if open_sender {
+                self.sender_open = Some(m.from_addr.clone());
+            }
             if m.invite.is_some() {
                 ui.add_space(12.0);
                 self.invite_card(ui, id);
@@ -2462,12 +2616,6 @@ impl App {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| self.view_toggle(ui));
         });
         ui.add_space(22.0);
-        // An invitation inside a thread would otherwise never show its card: bubbles do not
-        // go through message_card. One card for the thread, from the message that carries it.
-        if let Some(id) = thread.iter().find(|id| self.idx(**id).map_or(false, |i| self.msgs[i].invite.is_some())).copied() {
-            self.invite_card(ui, id);
-            ui.add_space(16.0);
-        }
         if self.original_view {
             for id in thread {
                 self.message_card(ui, *id, false);
@@ -2477,6 +2625,19 @@ impl App {
         }
         for (n, id) in thread.iter().enumerate() {
             let m = self.msgs[self.idx(*id).unwrap()].clone();
+            // The card belongs to its own message, never to the thread: a thread groups by
+            // sender and day, so a newsletter and an invitation from the same person on the
+            // same morning sit together, and a thread-level card lands above the wrong mail.
+            if m.invite.is_some() {
+                ui.horizontal_top(|ui| {
+                    ui.add_space(46.0);
+                    let w = (ui.available_width() - 56.0).clamp(160.0, 520.0);
+                    ui.allocate_ui_with_layout(vec2(w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                        self.invite_card(ui, *id);
+                    });
+                });
+                ui.add_space(10.0);
+            }
             ui.horizontal(|ui| {
                 ui.add_space(46.0);
                 if n == 0 {
@@ -2636,12 +2797,19 @@ impl App {
         let col_w = (area.width() - 80.0).clamp(300.0, 620.0);
         let col = Rect::from_min_max(pos2(area.center().x - col_w / 2.0, area.top() + 48.0), pos2(area.center().x + col_w / 2.0, area.bottom()));
         let mut cu = ui.child_ui(col, egui::Layout::top_down(egui::Align::Min), None);
+        let mut to_focus = false;
+        let mut commit_to = false;
         cu.horizontal(|ui| {
             ui.label(RichText::new("To").size(13.5).color(pal.muted));
             let first = self.compose.to.split(',').next().unwrap_or("").trim().to_string();
             let more = self.compose.to.split(',').filter(|s| !s.trim().is_empty()).count().saturating_sub(1);
-            let chip_name = reply.as_ref().filter(|m| m.from_addr == first).map(|m| m.from_name.clone()).or_else(|| if first.contains('@') && !self.compose.editing_to { Some(first.clone()) } else { None });
-            if let Some(name) = chip_name.filter(|_| !self.compose.editing_to) {
+            // The chip stands for what has been *committed*, never for what is being typed.
+            // Deciding it from the text meant the field turned into a chip the moment an "@"
+            // was typed — the address looked accepted and you could not finish writing it.
+            let chip_name = (!first.is_empty()).then(|| {
+                reply.as_ref().filter(|m| m.from_addr == first).map(|m| m.from_name.clone()).unwrap_or_else(|| first.clone())
+            });
+            if let Some(name) = chip_name {
                 let label = if more > 0 { format!("{name}  +{more}") } else { name.clone() };
                 let g = ui.fonts(|f| f.layout_no_wrap(label, FontId::proportional(14.0), pal.ink));
                 let r = shape_button(ui, vec2(g.size().x + 40.0, 28.0), pal.card, pal.hover, |p, r| {
@@ -2655,12 +2823,50 @@ impl App {
                     self.compose.review_open = true;
                 }
             } else {
-                ui.add(egui::TextEdit::singleline(&mut self.compose.to).frame(false).hint_text(RichText::new("name@example.com").color(pal.muted)).desired_width((col_w * 0.45).max(180.0)).font(FontId::proportional(14.0)));
+                let r = ui.add(egui::TextEdit::singleline(&mut self.to_draft).frame(false).hint_text(RichText::new("name@example.com").color(pal.muted)).desired_width((col_w * 0.45).max(180.0)).font(FontId::proportional(14.0)));
+                to_focus = r.has_focus();
+                // Enter or a separator commits. Nothing else does.
+                commit_to = self.to_draft.contains(',')
+                    || self.to_draft.contains(';')
+                    || (r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)));
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.add(egui::Label::new(RichText::new(&self.compose.subject).size(13.0).color(pal.muted)).truncate());
             });
         });
+
+        // The suggestions belong under the field being typed in. This header and the review
+        // panel both edit compose.to, and a list that appears in the other pane reads as a
+        // bug, which is exactly what it was.
+        let over_list = cu.input(|i| i.pointer.hover_pos()).is_some_and(|p| self.to_list.contains(p));
+        let mut list_shown = Rect::NOTHING;
+        if to_focus || over_list {
+            let tail = self.to_draft.trim().to_string();
+            let matches = if tail.is_empty() { vec![] } else { self.contact_matches(&tail) };
+            if !matches.is_empty() {
+                let mut pick: Option<String> = None;
+                cu.add_space(4.0);
+                let frame = egui::Frame::none().fill(pal.card).rounding(10.0).shadow(soft_shadow()).inner_margin(egui::Margin::symmetric(8.0, 6.0)).show(&mut cu, |ui| {
+                    ui.set_max_width((col_w * 0.6).max(260.0));
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                    for (name, addr) in &matches {
+                        if completion_row(ui, &pal, name, addr) {
+                            pick = Some(addr.clone());
+                        }
+                    }
+                });
+                list_shown = frame.response.rect;
+                if let Some(a) = pick {
+                    self.to_draft = a;
+                    commit_to = true;
+                    list_shown = Rect::NOTHING;
+                }
+            }
+        }
+        self.to_list = list_shown;
+        if commit_to {
+            self.commit_to_draft();
+        }
         if !self.compose.attachments.is_empty() && !review {
             cu.add_space(6.0);
             let names: Vec<String> = self.compose.attachments.iter().map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()).collect();
@@ -2693,10 +2899,10 @@ impl App {
             self.send_draft(t);
         } else if discard {
             self.compose = Compose::default();
+        self.to_draft.clear();
             self.toast(t, "Draft discarded", None);
         } else if collapse {
             self.compose.open = false;
-            self.compose.editing_to = false;
             self.compose.review_open = false;
             if !self.compose.body.trim().is_empty() {
                 self.toast(t, "Draft kept · press C or Compose to carry on", None);
@@ -2723,7 +2929,24 @@ impl App {
         list.split(',').map(|s| s.trim()).filter(|s| !s.is_empty() && !(s.contains('@') && s.contains('.'))).map(|s| s.to_string()).collect()
     }
 
+    /// Move what is being typed into the recipient list. The only way an address becomes a
+    /// chip, so that typing one is never mistaken for accepting one.
+    fn commit_to_draft(&mut self) {
+        let typed: Vec<String> =
+            self.to_draft.split(|c| c == ',' || c == ';').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect();
+        if typed.is_empty() {
+            return;
+        }
+        let mut all: Vec<String> =
+            self.compose.to.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect();
+        all.extend(typed);
+        self.compose.to = all.join(", ");
+        self.to_draft.clear();
+    }
+
     fn send_draft(&mut self, t: f64) {
+        // Hitting Send straight after typing an address, without Enter, used to send to nobody.
+        self.commit_to_draft();
         let c = &self.compose;
         let bad: Vec<String> = [&c.to, &c.cc, &c.bcc].iter().flat_map(|l| Self::bad_addresses(l)).collect();
         if !c.to.contains('@') {
@@ -2911,8 +3134,69 @@ impl App {
                 if let Some(a) = add_contact {
                     let to = self.compose.to.trim().trim_end_matches(',').to_string();
                     self.compose.to = if to.is_empty() { a } else { format!("{to}, {a}") };
+                    self.to_draft.clear();
                 }
-                field(ui, &mut self.compose.to, "name@example.com, another@example.com");
+                // Recipients as chips: a comma-separated string is fine to send, but it is a
+                // poor thing to edit — you cannot see where one address ends and the next
+                // begins, and removing the middle one means counting commas.
+                let mut recipients: Vec<String> = self.compose.to.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect();
+                let mut drop_at: Option<usize> = None;
+                if !recipients.is_empty() {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                        for (i, a) in recipients.iter().enumerate() {
+                            egui::Frame::none().fill(pal.chip_bg).rounding(13.0).inner_margin(egui::Margin::symmetric(10.0, 4.0)).show(ui, |ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                ui.label(RichText::new(a).size(13.0).color(pal.ink));
+                                let (r, resp) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::click());
+                                icons::draw(ui.painter(), r, Icon::Close, if resp.hovered() { pal.rust } else { pal.chip_ink });
+                                if resp.on_hover_text("Remove").clicked() {
+                                    drop_at = Some(i);
+                                }
+                            });
+                        }
+                    });
+                    ui.add_space(6.0);
+                }
+                if let Some(i) = drop_at {
+                    recipients.remove(i);
+                    self.compose.to = recipients.join(", ");
+                }
+
+                // One line for the next address. Enter, comma or semicolon turns it into a chip.
+                let te = ui.add(
+                    egui::TextEdit::singleline(&mut self.to_draft)
+                        .desired_width(ui.available_width())
+                        .hint_text(RichText::new(if self.compose.to.is_empty() { "name@example.com" } else { "Add another" }).color(pal.muted))
+                        .font(FontId::proportional(14.0)),
+                );
+                let committed = self.to_draft.contains(',') || self.to_draft.contains(';');
+                let entered = te.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                if committed || entered {
+                    self.commit_to_draft();
+                }
+
+                // Completion on what is being typed.
+                let typed = self.to_draft.trim().to_string();
+                let matches = if typed.is_empty() { vec![] } else { self.contact_matches(&typed) };
+                if !matches.is_empty() {
+                    let mut pick: Option<String> = None;
+                    ui.add_space(4.0);
+                    egui::Frame::none().fill(pal.chip_bg).rounding(10.0).inner_margin(egui::Margin::symmetric(8.0, 6.0)).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.spacing_mut().item_spacing.y = 1.0;
+                        for (name, addr) in &matches {
+                            if completion_row(ui, &pal, name, addr) {
+                                pick = Some(addr.clone());
+                            }
+                        }
+                    });
+                    if let Some(a) = pick {
+                        self.to_draft = a;
+                        self.commit_to_draft();
+                    }
+                    ui.add_space(4.0);
+                }
                 if self.compose.show_cc {
                     label(ui, "Cc");
                     field(ui, &mut self.compose.cc, "Copied, everyone sees them");
@@ -2982,6 +3266,79 @@ impl App {
     }
 
     /// People you've had mail from, for the To picker.
+    /// Addresses worth suggesting, ranked. Built from the mail already on this Mac: who
+    /// wrote to you, and who you wrote to. No address book and no permission to ask for —
+    /// the people you actually correspond with are already in the mailbox.
+    fn contact_matches(&self, typed: &str) -> Vec<(String, String)> {
+        let q = typed.trim().to_lowercase();
+        if q.len() < 2 {
+            return vec![];
+        }
+        // address -> (name, how many times seen, most recent)
+        let mut seen: std::collections::HashMap<String, (String, usize, DateTime<Local>)> = Default::default();
+        let mut note = |addr: &str, name: &str, when: DateTime<Local>| {
+            let a = addr.trim().to_lowercase();
+            // Your own addresses stay in: writing to yourself is a normal thing to do, and
+            // leaving them out meant julien@ could never complete to your own account.
+            if a.is_empty() || !a.contains('@') {
+                return;
+            }
+            let e = seen.entry(a).or_insert_with(|| (name.to_string(), 0, when));
+            e.1 += 1;
+            if when > e.2 {
+                e.2 = when;
+            }
+            if e.0.is_empty() && !name.is_empty() {
+                e.0 = name.to_string();
+            }
+        };
+        for m in &self.msgs {
+            if m.folder == Folder::Spam {
+                continue;
+            }
+            if m.folder == Folder::Sent {
+                // Who you write to counts for more than who writes to you.
+                for part in m.to.split(|c| c == ',' || c == ';') {
+                    note(part, "", m.received);
+                }
+            } else {
+                note(&m.from_addr, &m.from_name, m.received);
+            }
+        }
+        // Matching has to survive an @ being typed. A plain substring test fails there:
+        // "julien@" is inside neither "Julien Terraz" nor "julien.terraz@razorfish.fr", so
+        // the list emptied exactly when the address was half written.
+        let hit = |addr: &str, name: &str| -> bool {
+            let n = name.to_lowercase();
+            if addr.starts_with(&q) || addr.contains(&q) || n.contains(&q) {
+                return true;
+            }
+            // Each word of the name, so "terraz" finds "Julien Terraz", and the local part
+            // on its own, so "julien@" finds julien@anything.
+            if let Some((local, _)) = addr.split_once('@') {
+                if let Some(typed_local) = q.strip_suffix('@') {
+                    if local.starts_with(typed_local) {
+                        return true;
+                    }
+                }
+                if local.replace(['.', '_', '-'], "").starts_with(&q.replace(['.', '_', '-'], "")) {
+                    return true;
+                }
+            }
+            n.split_whitespace().any(|w| w.starts_with(&q))
+        };
+        let mut v: Vec<(String, String, usize, DateTime<Local>)> = seen
+            .into_iter()
+            .filter(|(addr, (name, _, _))| hit(addr, name))
+            .map(|(addr, (name, n, when))| (name, addr, n, when))
+            .collect();
+        // Often first, then recently. A one-off from last year should not win over someone
+        // you write to every week.
+        v.sort_by(|a, b| b.2.cmp(&a.2).then(b.3.cmp(&a.3)));
+        v.truncate(6);
+        v.into_iter().map(|(n, a, _, _)| (n, a)).collect()
+    }
+
     fn known_contacts(&self) -> Vec<(String, String)> {
         let own: Vec<String> = self.accounts.iter().map(|a| a.address.to_lowercase()).collect();
         let mut v: Vec<(String, String)> = Vec::new();

@@ -205,3 +205,51 @@ pub fn source_of(m: &Msg) -> Vec<u8> {
     out.push_str("\r\n");
     out.into_bytes()
 }
+
+/// Strip the link plumbing out of the text rendition of an HTML mail.
+///
+/// A newsletter has no real plain-text part, so the parser builds one, and every link comes
+/// out in full: tracking parameters, campaign ids, a CDN path three lines long. Nobody reads
+/// a URL. The anchor text stays, the address goes; the Original view still has everything.
+pub fn readable(body: &str) -> String {
+    let mut out = String::with_capacity(body.len());
+    let mut rest = body;
+    while let Some(at) = rest.find("http") {
+        // Only a URL that stands on its own or sits in brackets is plumbing. One written
+        // inside a sentence is part of what the sender wrote.
+        let (before, from) = rest.split_at(at);
+        let end = from.find(|c: char| c.is_whitespace() || c == ')' || c == '>').unwrap_or(from.len());
+        let (url, after) = from.split_at(end);
+        let bracketed = before.ends_with('(') || before.ends_with('<') || before.ends_with('[');
+        if url.len() < 12 || !url.starts_with("http") {
+            out.push_str(before);
+            out.push_str(url);
+            rest = after;
+            continue;
+        }
+        if bracketed {
+            // Drop the opening bracket too, and the closing one just after.
+            out.push_str(&before[..before.len() - 1]);
+            rest = after.strip_prefix(')').or_else(|| after.strip_prefix('>')).or_else(|| after.strip_prefix(']')).unwrap_or(after);
+        } else {
+            out.push_str(before);
+            rest = after;
+        }
+    }
+    out.push_str(rest);
+
+    // What is left behind: a label with nothing after it, and runs of blank lines.
+    let mut lines: Vec<&str> = Vec::new();
+    for line in out.lines() {
+        let t = line.trim_end();
+        let bare = t.trim();
+        if bare.ends_with(':') && bare.len() < 30 && !bare.contains(' ') {
+            continue;
+        }
+        if bare.is_empty() && lines.last().map_or(true, |l: &&str| l.trim().is_empty()) {
+            continue;
+        }
+        lines.push(t);
+    }
+    lines.join("\n").trim().to_string()
+}

@@ -1,8 +1,25 @@
 // MailChat version. Must match `version` in app/Cargo.toml, which the binary reads.
 // Every commit bumps both together and adds an entry at the top of CHANGELOG.
-const VERSION = "0.8.0";
+const VERSION = "0.9.0";
 
 const CHANGELOG = [
+  {
+    version: "0.9.0",
+    date: "2026-12-06",
+    changes: [
+      "Sender page: every address has one, with the name, the address, how many messages you have exchanged and the whole history with that person",
+      "Clicking a message opens that message. It used to drop you on the sender view, because a thread here groups by sender and day",
+      "Address completion in the To field, built from the mail you already have — senders and recipients both, ranked by how often they appear. There is no access to the macOS address book, and the mail turns out to be the better source anyway",
+      "Completion survives an @ being typed: it matches the start of the address, the local part on its own, and each word of the name, ignoring dots and dashes",
+      "Your own addresses are offered too. Writing to yourself is a normal thing to do",
+      "Recipients are chips with a cross to remove one, and a field to add the next. The comma-separated string was fine to send and miserable to edit",
+      "A recipient becomes a chip on Enter, a comma or a click in the list — never because the text happens to contain an @, which used to swallow the field mid-address",
+      "Clicking a suggestion works. The list stayed open only while the field had focus, so pressing a row closed it before the click landed",
+      "Typing an address and hitting Send without pressing Enter no longer sends to nobody",
+      "URLs are stripped from message previews. A newsletter was unreadable under its own links",
+      "The invitation card is drawn on the message that carries the invitation, not on the thread",
+    ],
+  },
   {
     version: "0.8.0",
     date: "2026-12-06",
