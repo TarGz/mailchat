@@ -1,8 +1,17 @@
 // MailChat version. Must match `version` in app/Cargo.toml, which the binary reads.
 // Every commit bumps both together and adds an entry at the top of CHANGELOG.
-const VERSION = "0.5.1";
+const VERSION = "0.5.2";
 
 const CHANGELOG = [
+  {
+    version: "0.5.2",
+    date: "2026-12-06",
+    changes: [
+      "The release build never started: it asked for macos-14, a runner label GitHub no longer serves, so every job was cancelled in two seconds without a word. Now macos-latest",
+      "The icon was never copied into the released bundle: every published MailChat.app had a blank icon",
+      "One bundle identifier everywhere (org.terraz.mailchat): the released app was a different app to macOS, so it asked for notification permission again and appeared twice in System Settings",
+    ],
+  },
   {
     version: "0.5.1",
     date: "2026-12-06",

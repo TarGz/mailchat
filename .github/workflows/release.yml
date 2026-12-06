@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   release:
-    runs-on: macos-14
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
 
@@ -41,6 +41,7 @@ jobs:
           lipo -create -output "$APP/Contents/MacOS/MailChat" \
             app/target/aarch64-apple-darwin/release/mailchat \
             app/target/x86_64-apple-darwin/release/mailchat
+          cp app/assets/MailChat.icns "$APP/Contents/Resources/MailChat.icns"
           cat > "$APP/Contents/Info.plist" <<PLIST
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -49,7 +50,8 @@ jobs:
             <key>CFBundleName</key><string>MailChat</string>
             <key>CFBundleDisplayName</key><string>MailChat</string>
             <key>CFBundleExecutable</key><string>MailChat</string>
-            <key>CFBundleIdentifier</key><string>app.mailchat.desktop</string>
+            <key>CFBundleIconFile</key><string>MailChat</string>
+            <key>CFBundleIdentifier</key><string>org.terraz.mailchat</string>
             <key>CFBundlePackageType</key><string>APPL</string>
             <key>CFBundleShortVersionString</key><string>${VERSION}</string>
             <key>CFBundleVersion</key><string>${VERSION}</string>
