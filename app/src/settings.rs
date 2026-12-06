@@ -1099,6 +1099,12 @@ impl App {
             });
         });
         if n != before {
+            // Turning them on is a request to be notified: ask macOS there and then, rather
+            // than leaving the switch on with nothing registered until the next launch.
+            if n.on && !before.on {
+                crate::notify::request();
+                self.notify_status = None;
+            }
             self.cfg.notify = n;
             if let Err(e) = self.save_cfg() {
                 self.toast(t, format!("Settings couldn't be saved: {e}"), None);
