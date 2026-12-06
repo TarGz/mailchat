@@ -1,6 +1,6 @@
 [package]
 name = "mailchat"
-version = "0.7.0"
+version = "0.8.0"
 edition = "2021"
 
 [[bin]]
@@ -10,6 +10,7 @@ path = "src/main.rs"
 [dependencies]
 eframe = "0.29.1"
 chrono = { version = "0.4", features = ["serde"] }
+chrono-tz = "0.10"
 image = { version = "0.25", default-features = false, features = ["png"] }
 winit = "0.30"
 imap = "2.4"

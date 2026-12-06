@@ -160,6 +160,40 @@ pub fn load_password(email: &str) -> Result<String, PwError> {
     }
 }
 
+/// Rewrite a keychain entry so that MailChat owns it.
+///
+/// An entry remembers which applications may read it, and that list was fixed when the
+/// entry was created — at a time when the app was signed ad-hoc, i.e. under an identity
+/// that no longer exists. Every launch then asks for the login password again. The
+/// partition-list repair that works for Developer ID apps does nothing here, because a
+/// self-signed certificate carries no Team ID.
+///
+/// Deleting and writing the entry again makes the running app its owner, and the question
+/// stops. Done once per Mac, guarded by a marker file, and only after the password has been
+/// read successfully: the value is in hand before anything is deleted.
+pub fn reclaim_passwords(emails: &[String]) {
+    let Some(marker) = dirs::cache_dir().map(|d| d.join("MailChat").join("keychain-reclaimed")) else { return };
+    if marker.exists() {
+        return;
+    }
+    for email in emails {
+        match load_password(email) {
+            Ok(pw) => {
+                delete_password(email);
+                match save_password(email, &pw) {
+                    Ok(()) => eprintln!("[mailchat] keychain entry for {email} rewritten under this app"),
+                    Err(e) => eprintln!("[mailchat] could not rewrite the keychain entry for {email}: {e}"),
+                }
+            }
+            Err(_) => eprintln!("[mailchat] no keychain entry to rewrite for {email}"),
+        }
+    }
+    if let Some(d) = marker.parent() {
+        let _ = std::fs::create_dir_all(d);
+    }
+    let _ = std::fs::write(&marker, "done");
+}
+
 pub fn delete_password(email: &str) {
     if let Ok(e) = keyring::Entry::new(KEYCHAIN_SERVICE, email) {
         let _ = e.delete_credential();
@@ -204,6 +238,9 @@ pub struct Fetched {
     pub flagged: bool,
     pub bulk: bool,
     pub raw: std::sync::Arc<Vec<u8>>,
+    /// Read here and nowhere else: the raw source is gone once the message comes back
+    /// from the local cache, so the invitation has to be extracted while we hold it.
+    pub invite: Option<crate::invite::Invite>,
 }
 
 /// What one sync brought back for an account.
@@ -254,6 +291,8 @@ pub enum SyncEvent {
     Changed { email: String, uids: Vec<u32>, change: Change, error: Option<String> },
     /// A message from the outbox was sent (its raw text) or refused.
     Sent { email: String, out_id: usize, result: Result<Vec<u8>, String> },
+    /// An invitation answer went out (or did not). No outbox entry stands behind it.
+    Replied { email: String, result: Result<(), String> },
 }
 
 fn connect(a: &ImapAccount, password: &str) -> Result<imap::Session<native_tls::TlsStream<std::net::TcpStream>>, String> {
@@ -424,6 +463,28 @@ fn parse_fetch(f: &imap::types::Fetch, own: &str) -> Option<Fetched> {
         flagged: flags.iter().any(|f| matches!(f, imap::types::Flag::Flagged)),
         bulk: msg.header("List-Unsubscribe").is_some() || msg.header("Precedence").is_some(),
         raw: std::sync::Arc::new(raw.to_vec()),
+        invite: calendar_part(&msg).and_then(|t| crate::invite::parse(&t, own)),
+    })
+}
+
+/// The text/calendar part of a message, wherever it sits: an alternative next to the text,
+/// or an attachment named invite.ics. Senders do both.
+fn calendar_part(msg: &mail_parser::Message) -> Option<String> {
+    use mail_parser::MimeHeaders;
+    msg.parts.iter().find_map(|p| {
+        let ct = p.content_type()?;
+        let is_cal = ct.ctype().eq_ignore_ascii_case("text")
+            && ct.subtype().map_or(false, |s| s.eq_ignore_ascii_case("calendar"));
+        if !is_cal {
+            return None;
+        }
+        match &p.body {
+            mail_parser::PartType::Text(t) => Some(t.to_string()),
+            mail_parser::PartType::Binary(b) | mail_parser::PartType::InlineBinary(b) => {
+                Some(String::from_utf8_lossy(b).to_string())
+            }
+            _ => None,
+        }
     })
 }
 
@@ -537,6 +598,9 @@ pub struct OutMail {
     pub attachments: Vec<std::path::PathBuf>,
     /// Message-ID of the mail being answered, without the angle brackets.
     pub in_reply_to: Option<String>,
+    /// An iMIP payload: (METHOD, the iCalendar document). Sent as a text/calendar part
+    /// alongside the text, which is what a calendar server reads to record your answer.
+    pub calendar: Option<(String, String)>,
 }
 
 fn mailboxes(list: &str) -> Result<Vec<lettre::message::Mailbox>, String> {
@@ -564,6 +628,16 @@ fn build_mail(a: &ImapAccount, m: &OutMail) -> Result<lettre::Message, String> {
     if let Some(id) = &m.in_reply_to {
         b = b.in_reply_to(format!("<{id}>")).references(format!("<{id}>"));
     }
+    // An iMIP reply. The calendar part must be an *alternative* to the text, not an
+    // attachment: servers read the part, humans read the text, and both are the same answer.
+    if let Some((method, ics)) = &m.calendar {
+        let ct = ContentType::parse(&format!("text/calendar; charset=utf-8; method={method}"))
+            .map_err(|e| e.to_string())?;
+        let parts = MultiPart::alternative()
+            .singlepart(SinglePart::plain(m.body.clone()))
+            .singlepart(SinglePart::builder().header(ct).body(ics.clone()));
+        return b.multipart(parts).map_err(|e| e.to_string());
+    }
     if m.attachments.is_empty() {
         return b.header(ContentType::TEXT_PLAIN).body(m.body.clone()).map_err(|e| e.to_string());
     }
@@ -579,6 +653,20 @@ fn build_mail(a: &ImapAccount, m: &OutMail) -> Result<lettre::Message, String> {
 
 /// Send one message on its own thread, then keep a copy in the server's Sent folder (Gmail
 /// keeps one by itself).
+/// Send an invitation answer. Same delivery path as a normal mail, but nothing is filed
+/// in Sent and no outbox entry is involved.
+pub fn send_reply(account: ImapAccount, password: String, mail: OutMail, tx: Sender<SyncEvent>, ctx: eframe::egui::Context) {
+    std::thread::spawn(move || {
+        let result = deliver(&account, &password, &mail).map(|_| ());
+        match &result {
+            Ok(()) => eprintln!("[mailchat] {}: invitation answer sent to {}", account.email, mail.to),
+            Err(e) => eprintln!("[mailchat] {}: invitation answer failed: {e}", account.email),
+        }
+        let _ = tx.send(SyncEvent::Replied { email: account.email.clone(), result });
+        ctx.request_repaint();
+    });
+}
+
 pub fn send_mail(account: ImapAccount, password: String, mail: OutMail, out_id: usize, tx: Sender<SyncEvent>, ctx: eframe::egui::Context) {
     std::thread::spawn(move || {
         let result = deliver(&account, &password, &mail);

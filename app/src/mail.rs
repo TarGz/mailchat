@@ -63,6 +63,8 @@ pub struct Msg {
     pub raw: Option<std::sync::Arc<Vec<u8>>>,
     /// For server mail outside the Inbox (Sent): its folder there. "→..." while a move is on its way.
     pub server_box: Option<String>,
+    /// Set when the message carries a calendar invitation.
+    pub invite: Option<crate::invite::Invite>,
 }
 
 const ORDER_WORDS: [&str; 10] = [
@@ -132,6 +134,7 @@ pub fn sample_mail(now: DateTime<Local>) -> (Vec<Account>, Vec<Msg>) {
             uid: None,
             raw: None,
             server_box: None,
+            invite: None,
         });
     }
     // One message already snoozed, one archived, one sent.
@@ -156,6 +159,7 @@ pub fn sample_mail(now: DateTime<Local>) -> (Vec<Account>, Vec<Msg>) {
         uid: None,
             raw: None,
             server_box: None,
+            invite: None,
     });
     msgs.push(Msg {
         id: n + 2,
@@ -177,6 +181,7 @@ pub fn sample_mail(now: DateTime<Local>) -> (Vec<Account>, Vec<Msg>) {
         uid: None,
             raw: None,
             server_box: None,
+            invite: None,
     });
     (accounts, msgs)
 }

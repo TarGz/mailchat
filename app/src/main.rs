@@ -2,6 +2,7 @@
 // Rules follow MECHANICS.md; the look follows the person's screenshots of the original.
 mod icons;
 mod cache;
+mod invite;
 mod notify;
 mod mail;
 mod menubar;
@@ -333,6 +334,12 @@ impl App {
                 }
             }
             eprintln!("[mailchat] {} messages read from the local cache", msgs.len());
+        }
+        // Once per Mac, and only when there is something to read: take ownership of the
+        // keychain entries so macOS stops asking for the login password at every launch.
+        if !cfg.accounts.is_empty() && shot_path.is_none() {
+            let emails: Vec<String> = cfg.accounts.iter().map(|a| a.email.clone()).collect();
+            sync::reclaim_passwords(&emails);
         }
         let (sync_tx, sync_rx) = channel();
         let (menu_tx, menu_rx) = channel();
@@ -1562,6 +1569,7 @@ impl App {
             uid: None,
             raw: raw.map(std::sync::Arc::new),
             server_box: None,
+            invite: None,
         });
     }
 
@@ -1590,6 +1598,7 @@ impl App {
             mail_parser::MessageParser::default().parse(&raw).and_then(|m| m.message_id().map(|s| s.to_string()))
         });
         let mail = sync::OutMail {
+            calendar: None,
             from_name: acc.name.clone(),
             to: d.to.clone(),
             cc: d.cc.clone(),
@@ -2157,6 +2166,122 @@ impl App {
         });
     }
 
+    /// The invitation panel: what the meeting is, and the three answers. Drawn inside the
+    /// message card, above the body, because the body of an invitation mail is usually a
+    /// wall of generated text nobody reads.
+    fn invite_card(&mut self, ui: &mut Ui, id: usize) {
+        let pal = self.pal();
+        let Some(i) = self.idx(id) else { return };
+        let Some(inv) = self.msgs[i].invite.clone() else { return };
+        let cancelled = inv.method == invite::Method::Cancel;
+        let mut answer: Option<invite::Part> = None;
+
+        egui::Frame::none()
+            .fill(if cancelled { pal.rust_bg } else { pal.chip_bg })
+            .rounding(12.0)
+            .inner_margin(egui::Margin::symmetric(16.0, 14.0))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    let (r, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
+                    icons::draw(ui.painter(), r, Icon::Clock, if cancelled { pal.rust } else { pal.ink });
+                    bold(ui, &inv.summary, 15.0, if cancelled { pal.rust } else { pal.ink });
+                });
+                ui.add_space(4.0);
+                ui.label(RichText::new(inv.when()).size(13.5).color(pal.ink));
+                if !inv.location.is_empty() {
+                    ui.label(RichText::new(&inv.location).size(12.5).color(pal.muted));
+                }
+                let who = if inv.organizer_name.is_empty() { inv.organizer.clone() } else { format!("{} ({})", inv.organizer_name, inv.organizer) };
+                if !who.is_empty() {
+                    ui.label(RichText::new(format!("From {who}")).size(12.5).color(pal.muted));
+                }
+                if !inv.attendees.is_empty() {
+                    let n = inv.attendees.len();
+                    let list = inv.attendees.iter().take(4).cloned().collect::<Vec<_>>().join(", ");
+                    let more = if n > 4 { format!(" and {} more", n - 4) } else { String::new() };
+                    ui.label(RichText::new(format!("{n} invited: {list}{more}")).size(12.5).color(pal.muted));
+                }
+
+                ui.add_space(10.0);
+                if cancelled {
+                    ui.label(RichText::new("This meeting was cancelled. Your calendar will drop it on its own.").size(13.0).color(pal.rust));
+                } else {
+                    ui.horizontal(|ui| {
+                        for (part, label) in [
+                            (invite::Part::Accepted, "Accept"),
+                            (invite::Part::Tentative, "Maybe"),
+                            (invite::Part::Declined, "Decline"),
+                        ] {
+                            let current = inv.partstat == part;
+                            let text = if current { format!("✓ {label}") } else { label.to_string() };
+                            if self.soft_button(ui, None, &text).clicked() {
+                                answer = Some(part);
+                            }
+                        }
+                    });
+                    if inv.partstat != invite::Part::NeedsAction {
+                        ui.add_space(4.0);
+                        ui.label(RichText::new(format!("You answered: {}", inv.partstat.verb())).size(12.0).color(pal.muted));
+                    }
+                }
+            });
+
+        if let Some(part) = answer {
+            self.answer_invite(id, part, ui.ctx().clone(), ui.input(|i| i.time));
+        }
+    }
+
+    /// Answer the organiser, and add the event when this account is set to.
+    fn answer_invite(&mut self, id: usize, part: invite::Part, ctx: egui::Context, t: f64) {
+        let Some(i) = self.idx(id) else { return };
+        let Some(inv) = self.msgs[i].invite.clone() else { return };
+        let ai = self.msgs[i].account;
+        let Some(acc) = self.cfg.accounts.get(ai).cloned() else {
+            self.toast(t, "This is sample mail: add the account to answer invitations", None);
+            return;
+        };
+        if inv.organizer.is_empty() {
+            self.toast(t, "The invitation names no organiser to answer to", None);
+            return;
+        }
+        let password = match sync::load_password(&acc.email) {
+            Ok(p) => p,
+            Err(sync::PwError::Missing) => {
+                self.toast(t, "Password missing from the keychain for this account", None);
+                return;
+            }
+            Err(sync::PwError::Other(e)) => {
+                self.toast(t, e, None);
+                return;
+            }
+        };
+        let name = if acc.name.trim().is_empty() { acc.email.clone() } else { acc.name.trim().to_string() };
+        let ics = invite::reply_ics(&inv, &acc.email, &name, part);
+        let mail = sync::OutMail {
+            from_name: name.clone(),
+            to: inv.organizer.clone(),
+            cc: String::new(),
+            bcc: String::new(),
+            subject: format!("{}: {}", part.verb(), inv.summary),
+            body: format!("{name} has {} the invitation.\n\n{}\n{}", part.verb().to_lowercase(), inv.summary, inv.when()),
+            attachments: vec![],
+            in_reply_to: None,
+            calendar: Some(("REPLY".into(), ics)),
+        };
+        sync::send_reply(acc.clone(), password, mail, self.sync_tx.clone(), ctx);
+
+        // Show the new state at once: the answer is on its way and the organiser's opinion
+        // of it does not change what we chose.
+        if let Some(m) = self.msgs.get_mut(i) {
+            if let Some(v) = m.invite.as_mut() {
+                v.partstat = part;
+            }
+        }
+        self.save_cache();
+
+    }
+
     fn message_card(&mut self, ui: &mut Ui, id: usize, show_toggle: bool) {
         let pal = self.pal();
         let m = self.msgs[self.idx(id).unwrap()].clone();
@@ -2207,6 +2332,10 @@ impl App {
                     ui.label(RichText::new(format!("{to}, {}", m.from_addr)).size(12.5).color(pal.muted));
                 });
             });
+            if m.invite.is_some() {
+                ui.add_space(12.0);
+                self.invite_card(ui, id);
+            }
             ui.add_space(10.0);
             ui.horizontal_top(|ui| {
                 ui.add_space(48.0);
@@ -2333,6 +2462,12 @@ impl App {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| self.view_toggle(ui));
         });
         ui.add_space(22.0);
+        // An invitation inside a thread would otherwise never show its card: bubbles do not
+        // go through message_card. One card for the thread, from the message that carries it.
+        if let Some(id) = thread.iter().find(|id| self.idx(**id).map_or(false, |i| self.msgs[i].invite.is_some())).copied() {
+            self.invite_card(ui, id);
+            ui.add_space(16.0);
+        }
         if self.original_view {
             for id in thread {
                 self.message_card(ui, *id, false);

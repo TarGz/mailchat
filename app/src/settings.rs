@@ -222,6 +222,10 @@ impl App {
                 SyncEvent::Done { email, result, .. } => self.apply_fetched(&email, result, t),
                 SyncEvent::Changed { email, uids, change, error } => self.change_done(&email, uids, change, error, t),
                 SyncEvent::Sent { out_id, result, .. } => self.sent_done(out_id, result, t),
+                SyncEvent::Replied { result, .. } => match result {
+                    Ok(()) => self.toast(t, "Answer sent to the organiser", None),
+                    Err(e) => self.toast(t, format!("The answer couldn't be sent: {e}"), None),
+                },
                 SyncEvent::Failed { email, error, .. } => {
                     self.acct_status.insert(email, AcctStatus::Error(error));
                 }
@@ -273,6 +277,7 @@ impl App {
             uid: Some(f.uid),
             raw: Some(f.raw),
             server_box,
+            invite: f.invite,
         };
         m.bucket = classify(&m, &self.memories);
         self.next_id += 1;

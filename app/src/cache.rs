@@ -35,6 +35,8 @@ pub struct Cached {
     pub bucket: Bucket,
     pub snoozed_until: Option<DateTime<Local>>,
     pub server_box: Option<String>,
+    #[serde(default)]
+    pub invite: Option<crate::invite::Invite>,
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -87,6 +89,7 @@ pub fn from_msg(m: &Msg) -> Cached {
         bucket: m.bucket,
         snoozed_until: m.snoozed_until,
         server_box: m.server_box.clone(),
+        invite: m.invite.clone(),
     }
 }
 
@@ -112,5 +115,6 @@ pub fn to_msg(c: Cached, id: usize, account: usize) -> Msg {
         // Fetched again the next time this message is opened from the server.
         raw: None,
         server_box: c.server_box,
+        invite: c.invite,
     }
 }

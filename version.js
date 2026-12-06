@@ -1,8 +1,21 @@
 // MailChat version. Must match `version` in app/Cargo.toml, which the binary reads.
 // Every commit bumps both together and adds an entry at the top of CHANGELOG.
-const VERSION = "0.7.0";
+const VERSION = "0.8.0";
 
 const CHANGELOG = [
+  {
+    version: "0.8.0",
+    date: "2026-12-06",
+    changes: [
+      "Calendar invitations: a card above the message with the title, the time, the place, the organiser and who else is invited, and three answers — Accept, Maybe, Decline",
+      "Answering sends a proper iMIP reply to the organiser by SMTP. It is plain mail, so it works the same on Infomaniak and on Google, with no account to connect and no permission to grant",
+      "The reply copies the invitation's UID and SEQUENCE and stamps itself with a fresh DTSTAMP — get those wrong and the organiser's server records a second event instead of your answer",
+      "Nothing is written to a calendar. Both providers file invitations themselves once the account is set up in Calendar.app, so MailChat writing them too would only produce duplicates. The EventKit code and its per-account setting were built, then removed for that reason",
+      "A cancellation shows as cancelled; the calendar drops the event on its own",
+      "The invitation is read when the mail arrives and kept in the local cache: the card is still there after a relaunch, when the raw message is gone",
+      "MailChat takes ownership of its keychain entries once per Mac. They were created under an ad-hoc signature that no longer exists, which is why macOS asked for the login password at every launch",
+    ],
+  },
   {
     version: "0.7.0",
     date: "2026-12-06",
