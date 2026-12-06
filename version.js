@@ -1,8 +1,19 @@
 // MailChat version. Must match `version` in app/Cargo.toml, which the binary reads.
 // Every commit bumps both together and adds an entry at the top of CHANGELOG.
-const VERSION = "0.6.1";
+const VERSION = "0.7.0";
 
 const CHANGELOG = [
+  {
+    version: "0.7.0",
+    date: "2026-12-06",
+    changes: [
+      "Hover a message in the list and five buttons appear on its right: archive, spam, reply, star, delete. No need to open a message to deal with it",
+      "Clicking one of them does not open the message",
+      "The buttons light up on hover: a pale disc under the icon, which goes from grey to ink",
+      "The hover is tested on the row geometry, not on egui hover: the buttons sit inside the row and stole it, which made the panel flicker in and out",
+      "New Starred tab after Other, shortcut 5",
+    ],
+  },
   {
     version: "0.6.1",
     date: "2026-12-06",

@@ -817,6 +817,20 @@ fn one_line(text: &str, size: f32, color: Color32, max_w: f32) -> LayoutJob {
 }
 
 /// A round or pill-shaped button drawn by hand.
+/// A round action button for a list row. Idle it is flat and grey; hovered, a pale disc
+/// appears under it and the icon goes to full ink. Nothing more: these five sit next to
+/// each other and any colour here turns the row into a traffic light.
+fn row_action(ui: &mut Ui, pal: Pal, icon: Icon, size: f32) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
+    let p = ui.painter();
+    if resp.hovered() {
+        p.circle_filled(rect.center(), size / 2.0 - 2.0, pal.faint);
+    }
+    let col = if resp.hovered() { pal.ink } else { pal.chip_ink };
+    icons::draw(p, Rect::from_center_size(rect.center(), Vec2::splat(15.0)), icon, col);
+    resp
+}
+
 fn shape_button(ui: &mut Ui, size: Vec2, fill: Color32, hover_fill: Color32, draw: impl FnOnce(&egui::Painter, Rect)) -> Response {
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let p = ui.painter();
@@ -1179,8 +1193,8 @@ impl App {
                 self.mark_spam(id, t);
             }
         }
-        let tabs = [View::Today, View::Bucket(Bucket::Primary), View::Bucket(Bucket::Orders), View::Bucket(Bucket::Other)];
-        for (k, v) in [Key::Num1, Key::Num2, Key::Num3, Key::Num4].iter().zip(tabs) {
+        let tabs = [View::Today, View::Bucket(Bucket::Primary), View::Bucket(Bucket::Orders), View::Bucket(Bucket::Other), View::Starred];
+        for (k, v) in [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5].iter().zip(tabs) {
             if pressed(*k) {
                 self.view = v;
                 self.open = None;
@@ -1340,13 +1354,13 @@ impl App {
                     ui.set_width(ui.available_width());
                     ui.spacing_mut().item_spacing.y = 0.0;
                     for (id, count) in rows {
-                        self.list_row(ui, id, count);
+                        self.list_row(ui, id, count, t);
                     }
                 });
             }
             if !read.is_empty() {
                 ui.add_space(12.0);
-                self.already_read(ui, &read);
+                self.already_read(ui, &read, t);
             }
             ui.add_space(30.0);
         });
@@ -1803,11 +1817,28 @@ impl App {
                         self.view = View::Bucket(b);
                     }
                 }
+                // Starred, after the three buckets: a view of the mail, not a fourth bucket.
+                {
+                    let sel = self.view == View::Starred;
+                    let w = if sel { 44.0 + 7.0 * 8.0 } else { 40.0 };
+                    let r = shape_button(ui, vec2(w, 32.0), if sel { pal.pill } else { Color32::TRANSPARENT }, if sel { pal.pill } else { pal.hover }, |p, r| {
+                        let ink = if sel { pal.pill_ink } else { pal.ink };
+                        if sel {
+                            icons::draw(p, Rect::from_center_size(r.left_center() + vec2(20.0, 0.0), Vec2::splat(15.0)), Icon::StarFilled, ink);
+                            p.text(r.left_center() + vec2(34.0, 0.0), Align2::LEFT_CENTER, "Starred", FontId::proportional(14.0), ink);
+                        } else {
+                            icons::draw(p, Rect::from_center_size(r.center() - vec2(3.0, 0.0), Vec2::splat(15.0)), Icon::Star, ink);
+                        }
+                    });
+                    if r.on_hover_text("Starred").clicked() {
+                        self.view = View::Starred;
+                    }
+                }
             });
         });
     }
 
-    fn list_row(&mut self, ui: &mut Ui, id: usize, count: usize) {
+    fn list_row(&mut self, ui: &mut Ui, id: usize, count: usize, t: f64) {
         let pal = self.pal();
         let h = if self.compact { 34.0 } else { 44.0 };
         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click());
@@ -1818,7 +1849,12 @@ impl App {
         let Some(i) = self.idx(id) else { return };
         let m = self.msgs[i].clone();
         let p = ui.painter_at(rect);
-        if resp.hovered() || self.selected == Some(id) {
+        // Geometry, not resp.hovered(): the action buttons sit inside this row, and egui
+        // gives the hover to the top-most widget. Asking the row whether it is hovered made
+        // the pill vanish the moment the pointer reached a button, which un-hovered the
+        // button, which brought the pill back: a flicker loop.
+        let over = ui.rect_contains_pointer(rect);
+        if over || self.selected == Some(id) {
             p.rect_filled(rect.shrink2(vec2(8.0, 2.0)), 10.0, pal.hover);
         }
         let cy = rect.center().y;
@@ -1872,12 +1908,46 @@ impl App {
         let g = ui.fonts(|f| f.layout_job(job));
         p.galley(pos2(sx, cy - g.size().y / 2.0), g, pal.ink);
 
-        if resp.clicked() {
+        // Hover actions, over the right end of the row: the five things done without opening
+        // a message. Painted after the subject so the pill covers it rather than fighting it.
+        let mut acted = false;
+        if over {
+            let bw = 30.0;
+            let w = 5.0 * bw + 10.0;
+            let pill = Rect::from_min_size(pos2(rect.right() - 18.0 - w, cy - 16.0), vec2(w, 32.0));
+            p.rect_filled(pill, 16.0, pal.card);
+            p.rect_stroke(pill, 16.0, Stroke::new(1.0, pal.faint));
+            let mut bar = ui.child_ui(pill.shrink2(vec2(5.0, 1.0)), egui::Layout::left_to_right(egui::Align::Center), None);
+            bar.spacing_mut().item_spacing.x = 0.0;
+            if row_action(&mut bar, pal, Icon::Archive, bw).on_hover_text("Archive").clicked() {
+                self.move_to(id, Folder::Archive, t);
+                acted = true;
+            }
+            if row_action(&mut bar, pal, Icon::Spam, bw).on_hover_text("Mark as spam").clicked() {
+                self.mark_spam(id, t);
+                acted = true;
+            }
+            if row_action(&mut bar, pal, Icon::Reply, bw).on_hover_text("Reply").clicked() {
+                self.open_reply(id);
+                acted = true;
+            }
+            let star = if m.starred { Icon::StarFilled } else { Icon::Star };
+            if row_action(&mut bar, pal, star, bw).on_hover_text(if m.starred { "Remove star" } else { "Star" }).clicked() {
+                self.toggle_star(id);
+                acted = true;
+            }
+            if row_action(&mut bar, pal, Icon::Trash, bw).on_hover_text("Delete").clicked() {
+                self.move_to(id, Folder::Trash, t);
+                acted = true;
+            }
+        }
+
+        if resp.clicked() && !acted {
             self.open_message(id);
         }
     }
 
-    fn already_read(&mut self, ui: &mut Ui, read: &[usize]) {
+    fn already_read(&mut self, ui: &mut Ui, read: &[usize], t: f64) {
         let pal = self.pal();
         egui::Frame::none().fill(pal.card).rounding(18.0).shadow(soft_shadow()).inner_margin(egui::Margin::symmetric(0.0, 6.0)).show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -1911,7 +1981,7 @@ impl App {
             }
             if self.show_read_today {
                 for id in read {
-                    self.list_row(ui, *id, 1);
+                    self.list_row(ui, *id, 1, t);
                 }
                 ui.add_space(4.0);
             }
