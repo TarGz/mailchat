@@ -222,6 +222,7 @@ impl App {
                 SyncEvent::Done { email, result, .. } => self.apply_fetched(&email, result, t),
                 SyncEvent::Changed { email, uids, change, error } => self.change_done(&email, uids, change, error, t),
                 SyncEvent::Sent { out_id, result, .. } => self.sent_done(out_id, result, t),
+                SyncEvent::Source { id, result } => self.source_arrived(id, result),
                 SyncEvent::Replied { result, .. } => match result {
                     Ok(()) => self.toast(t, "Answer sent to the organiser", None),
                     Err(e) => self.toast(t, format!("The answer couldn't be sent: {e}"), None),

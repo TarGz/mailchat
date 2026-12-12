@@ -293,6 +293,8 @@ pub enum SyncEvent {
     Sent { email: String, out_id: usize, result: Result<Vec<u8>, String> },
     /// An invitation answer went out (or did not). No outbox entry stands behind it.
     Replied { email: String, result: Result<(), String> },
+    /// One message downloaded again in full, for the message with this id here.
+    Source { id: usize, result: Result<Fetched, String> },
 }
 
 fn connect(a: &ImapAccount, password: &str) -> Result<imap::Session<native_tls::TlsStream<std::net::TcpStream>>, String> {
@@ -348,6 +350,24 @@ pub fn send_change(account: ImapAccount, password: String, mailbox: String, uids
             Some(e) => eprintln!("[mailchat] {}: server update failed · {change:?} · {e}", account.email),
         }
         let _ = tx.send(SyncEvent::Changed { email: account.email.clone(), uids, change, error });
+        ctx.request_repaint();
+    });
+}
+
+/// Download one message again: the local cache keeps its text, not its source.
+pub fn fetch_source(account: ImapAccount, password: String, mailbox: String, uid: u32, id: usize, tx: Sender<SyncEvent>, ctx: eframe::egui::Context) {
+    std::thread::spawn(move || {
+        let result = connect(&account, &password).and_then(|mut s| {
+            s.examine(&mailbox).map_err(|e| format!("{mailbox}: {e}"))?;
+            let got = s.uid_fetch(uid.to_string(), "(UID FLAGS INTERNALDATE BODY.PEEK[])").map_err(|e| e.to_string())?;
+            let f = got.iter().find_map(|f| parse_fetch(f, &account.email)).ok_or("it is no longer in that folder on the server".to_string());
+            let _ = s.logout();
+            f
+        });
+        if let Err(e) = &result {
+            eprintln!("[mailchat] {}: message {uid} couldn't be downloaded again: {e}", account.email);
+        }
+        let _ = tx.send(SyncEvent::Source { id, result });
         ctx.request_repaint();
     });
 }
@@ -457,7 +477,7 @@ fn parse_fetch(f: &imap::types::Fetch, own: &str) -> Option<Fetched> {
         from_addr: from_addr.to_lowercase(),
         to,
         subject: msg.subject().unwrap_or("(no subject)").to_string(),
-        body: msg.body_text(0).map(|b| b.trim().to_string()).unwrap_or_default(),
+        body: crate::mail::body_of(&msg),
         received,
         seen: flags.iter().any(|f| matches!(f, imap::types::Flag::Seen)),
         flagged: flags.iter().any(|f| matches!(f, imap::types::Flag::Flagged)),

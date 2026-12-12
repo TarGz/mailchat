@@ -206,50 +206,247 @@ pub fn source_of(m: &Msg) -> Vec<u8> {
     out.into_bytes()
 }
 
-/// Strip the link plumbing out of the text rendition of an HTML mail.
-///
-/// A newsletter has no real plain-text part, so the parser builds one, and every link comes
-/// out in full: tracking parameters, campaign ids, a CDN path three lines long. Nobody reads
-/// a URL. The anchor text stays, the address goes; the Original view still has everything.
-pub fn readable(body: &str) -> String {
-    let mut out = String::with_capacity(body.len());
-    let mut rest = body;
-    while let Some(at) = rest.find("http") {
-        // Only a URL that stands on its own or sits in brackets is plumbing. One written
-        // inside a sentence is part of what the sender wrote.
-        let (before, from) = rest.split_at(at);
-        let end = from.find(|c: char| c.is_whitespace() || c == ')' || c == '>').unwrap_or(from.len());
-        let (url, after) = from.split_at(end);
-        let bracketed = before.ends_with('(') || before.ends_with('<') || before.ends_with('[');
-        if url.len() < 12 || !url.starts_with("http") {
-            out.push_str(before);
-            out.push_str(url);
-            rest = after;
-            continue;
-        }
-        if bracketed {
-            // Drop the opening bracket too, and the closing one just after.
-            out.push_str(&before[..before.len() - 1]);
-            rest = after.strip_prefix(')').or_else(|| after.strip_prefix('>')).or_else(|| after.strip_prefix(']')).unwrap_or(after);
-        } else {
-            out.push_str(before);
-            rest = after;
-        }
-    }
-    out.push_str(rest);
+/// A run of text in a message, and where it leads when it is a link.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Span {
+    pub text: String,
+    pub url: Option<String>,
+    /// The address stood alone, so the text is one we made up from it.
+    made_up: bool,
+}
 
-    // What is left behind: a label with nothing after it, and runs of blank lines.
-    let mut lines: Vec<&str> = Vec::new();
-    for line in out.lines() {
-        let t = line.trim_end();
-        let bare = t.trim();
-        if bare.ends_with(':') && bare.len() < 30 && !bare.contains(' ') {
-            continue;
-        }
-        if bare.is_empty() && lines.last().map_or(true, |l: &&str| l.trim().is_empty()) {
-            continue;
-        }
-        lines.push(t);
+impl Span {
+    fn plain(t: &str) -> Self {
+        Span { text: t.into(), url: None, made_up: false }
     }
-    lines.join("\n").trim().to_string()
+}
+
+/// The text of a message for storing. Same as the parser's, except that a mail with only an
+/// HTML version keeps its links, written [label](address): the parser drops them.
+pub fn body_of(msg: &mail_parser::Message) -> String {
+    let text = match msg.text_part(0).map(|p| &p.body) {
+        Some(mail_parser::PartType::Html(h)) => mail_parser::decoders::html::html_to_text(&label_links(h)),
+        _ => msg.body_text(0).map(|b| b.to_string()).unwrap_or_default(),
+    };
+    text.trim().to_string()
+}
+
+/// Write each <a href="U">label</a> as <a>[label](U)</a>. Links around a picture have no label
+/// and stay as they are.
+fn label_links(html: &str) -> String {
+    // ASCII lowering keeps every byte offset.
+    let low = html.to_ascii_lowercase();
+    let mut out = String::with_capacity(html.len() + html.len() / 4);
+    let mut done = 0;
+    let mut from = 0;
+    while let Some(a) = low[from..].find("<a").map(|i| i + from) {
+        from = a + 2;
+        if !low[from..].starts_with(|c: char| c.is_ascii_whitespace()) {
+            continue;
+        }
+        let Some(open_end) = low[from..].find('>').map(|i| i + from + 1) else { break };
+        let Some(close) = low[open_end..].find("</a").map(|i| i + open_end) else { break };
+        let Some(url) = href(&html[a..open_end], &low[a..open_end]) else { continue };
+        // First and last visible characters of the label.
+        let (mut first, mut last, mut in_tag) = (None, 0, false);
+        for (i, c) in html[open_end..close].char_indices() {
+            match c {
+                '<' => in_tag = true,
+                '>' if in_tag => in_tag = false,
+                c if !in_tag && !c.is_whitespace() => {
+                    first.get_or_insert(open_end + i);
+                    last = open_end + i + c.len_utf8();
+                }
+                _ => {}
+            }
+        }
+        let Some(first) = first else { continue };
+        out.push_str(&html[done..first]);
+        out.push('[');
+        out.push_str(&html[first..last]);
+        out.push_str(&format!("]({url})"));
+        done = last;
+        from = close;
+    }
+    out.push_str(&html[done..]);
+    out
+}
+
+/// The web address in an opening <a> tag.
+fn href<'a>(tag: &'a str, low: &str) -> Option<&'a str> {
+    let at = low.find("href")? + 4;
+    let eq = at + low[at..].find('=')? + 1;
+    let v = tag[eq..].trim_start();
+    let v = match v.chars().next()? {
+        q @ ('"' | '\'') => v[1..].split(q).next()?,
+        _ => v.split(|c: char| c.is_whitespace() || c == '>').next()?,
+    }
+    .trim();
+    let web = low.contains("http") && v.get(..4).map_or(false, |h| h.eq_ignore_ascii_case("http"));
+    (web && !v.contains(|c: char| c.is_whitespace() || c == '(' || c == ')')).then_some(v)
+}
+
+/// What to show for an address that has no label: its site, without the tracking tail.
+fn site(url: &str) -> String {
+    let host = url.split("://").nth(1).unwrap_or(url).split(['/', '?', '#']).next().unwrap_or(url);
+    host.strip_prefix("www.").unwrap_or(host).to_string()
+}
+
+fn is_image(url: &str) -> bool {
+    let path = url.split(['?', '#']).next().unwrap_or(url).to_ascii_lowercase();
+    [".jpg", ".jpeg", ".png", ".gif", ".webp", ".svg"].iter().any(|e| path.ends_with(e))
+}
+
+/// Where the '[' matching a "](" at the end of `s` is.
+fn label_start(s: &str) -> Option<usize> {
+    let mut depth = 0;
+    for (i, c) in s.char_indices().rev() {
+        match c {
+            ']' => depth += 1,
+            '[' if depth == 0 => return Some(i),
+            '[' => depth -= 1,
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The message's text with its links put back where they belong. Three ways of writing one:
+/// [label](address), label (address) or <address>, and an address on its own. Nobody reads a
+/// URL, so the address itself never shows: the label carries it, or failing that the site.
+fn spans(body: &str) -> Vec<Span> {
+    let mut out: Vec<Span> = Vec::new();
+    let mut rest = body;
+    let mut pending = String::new();
+    while let Some(at) = rest.find("http") {
+        let (before, from) = rest.split_at(at);
+        pending.push_str(before);
+        let end = from.find(|c: char| c.is_whitespace() || matches!(c, ')' | '>' | ']' | '"')).unwrap_or(from.len());
+        let (mut url, mut after) = from.split_at(end);
+        if url.len() < 12 || !(url.starts_with("http://") || url.starts_with("https://")) {
+            pending.push_str(url);
+            rest = after;
+            continue;
+        }
+        let link = |text: &str, made_up| Span { text: text.into(), url: Some(url.to_string()), made_up };
+        if pending.ends_with(['(', '<', '[']) {
+            pending.pop();
+            after = after.strip_prefix([')', '>', ']']).unwrap_or(after);
+            let labelled = pending.ends_with(']').then(|| label_start(&pending[..pending.len() - 1])).flatten();
+            if let Some(i) = labelled {
+                let label = pending[i + 1..pending.len() - 1].split_whitespace().collect::<Vec<_>>().join(" ");
+                out.push(Span::plain(&pending[..i]));
+                out.push(link(&label, false));
+            } else {
+                // The words before the bracket are the label, when they are short enough to be one.
+                let line = pending.rfind('\n').map_or(0, |i| i + 1);
+                let label = pending[line..].trim();
+                if is_image(url) {
+                    out.push(Span::plain(&pending));
+                } else if label.chars().any(|c| c.is_alphanumeric()) && label.chars().count() <= 60 {
+                    let start = line + (pending[line..].len() - pending[line..].trim_start().len());
+                    out.push(Span::plain(&pending[..start]));
+                    out.push(link(label, false));
+                } else {
+                    out.push(Span::plain(&pending));
+                    out.push(link(&site(url), true));
+                }
+            }
+        } else {
+            // On its own in a sentence: the punctuation that follows is not part of it.
+            let kept = url.trim_end_matches(['.', ',', ';', ':', '!', '?']).len();
+            after = &from[kept..];
+            url = &url[..kept];
+            out.push(Span::plain(&pending));
+            out.push(Span { text: site(url), url: Some(url.to_string()), made_up: true });
+        }
+        pending.clear();
+        rest = after;
+    }
+    pending.push_str(rest);
+    out.push(Span::plain(&pending));
+    out.retain(|s| !s.text.is_empty());
+    out
+}
+
+/// The message line by line, links included, without what the link plumbing leaves behind:
+/// a label with nothing after it, and runs of blank lines.
+pub fn lines(body: &str) -> Vec<Vec<Span>> {
+    let mut all: Vec<Vec<Span>> = vec![vec![]];
+    for s in spans(body) {
+        if s.url.is_some() {
+            all.last_mut().unwrap().push(s);
+            continue;
+        }
+        for (i, part) in s.text.split('\n').enumerate() {
+            if i > 0 {
+                all.push(vec![]);
+            }
+            let part = part.trim_end_matches('\r');
+            if !part.is_empty() {
+                all.last_mut().unwrap().push(Span::plain(part));
+            }
+        }
+    }
+    let blank = |l: &Vec<Span>| l.iter().all(|s| s.text.trim().is_empty());
+    let mut kept: Vec<Vec<Span>> = Vec::new();
+    for mut line in all {
+        if line.iter().all(|s| s.url.is_none()) {
+            let t: String = line.iter().map(|s| s.text.as_str()).collect();
+            let t = t.trim();
+            if t.ends_with(':') && t.len() < 30 && !t.contains(' ') {
+                continue;
+            }
+        }
+        if blank(&line) {
+            if kept.last().map_or(true, blank) {
+                continue;
+            }
+            line.clear();
+        }
+        kept.push(line);
+    }
+    while kept.last().map_or(false, blank) {
+        kept.pop();
+    }
+    kept
+}
+
+/// The same as plain text, for previews and quotes: labels stay, bare addresses go.
+pub fn readable(body: &str) -> String {
+    lines(body)
+        .iter()
+        .map(|l| l.iter().filter(|s| !s.made_up).map(|s| s.text.as_str()).collect::<String>().trim_end().to_string())
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim()
+        .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn links(body: &str) -> Vec<(String, String)> {
+        lines(body).into_iter().flatten().filter_map(|s| s.url.clone().map(|u| (s.text, u))).collect()
+    }
+
+    #[test]
+    fn links_keep_their_label() {
+        let u = "https://example.com/a?b=1&c=2";
+        assert_eq!(links(&format!("Hello [read this]({u}) now")), [("read this".into(), u.into())]);
+        assert_eq!(links(&format!("Intro\nRead more ({u})")), [("Read more".into(), u.into())]);
+        assert_eq!(links(&format!("See {u}.")), [("example.com".into(), u.into())]);
+        assert_eq!(links("View image: (https://example.com/a.jpg?t=1)"), []);
+        assert_eq!(readable(&format!("Hello [read this]({u}) now")), "Hello read this now");
+    }
+
+    #[test]
+    fn html_only_mail_keeps_its_links() {
+        let raw = "From: a@b.c\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<p>\u{c9}t\u{e9} <a class=x href=\"https://example.com/a?b=1&amp;c=2\"><b>read this</b></a> now</p><a href='https://example.com/i'><img src=x></a>";
+        let msg = mail_parser::MessageParser::default().parse(raw.as_bytes()).unwrap();
+        assert_eq!(links(&body_of(&msg)), [("read this".into(), "https://example.com/a?b=1&c=2".into())]);
+        let page = crate::webview::page(&msg).unwrap();
+        assert!(page.contains("<b>read this</b>"));
+    }
 }

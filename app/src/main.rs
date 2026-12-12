@@ -9,6 +9,7 @@ mod menubar;
 mod settings;
 mod sync;
 mod update;
+mod webview;
 
 use chrono::{DateTime, Duration, Local, NaiveTime, TimeZone};
 use eframe::egui::{
@@ -244,6 +245,16 @@ struct App {
     preview_settings: bool,
     original_view: bool,
     show_source: bool,
+    /// Messages whose source is being downloaded again: None while on its way, or what went wrong.
+    sources: HashMap<usize, Option<String>>,
+    /// The open message's HTML page: (message, had its source, page if it has one).
+    page: Option<(usize, bool, Option<std::rc::Rc<String>>)>,
+    /// Its attached files, by name.
+    page_files: String,
+    /// Where this frame wants the HTML view; None hides it.
+    web_want: Option<(usize, Rect, std::rc::Rc<String>)>,
+    #[cfg(target_os = "macos")]
+    web: Option<webview::MailWeb>,
     spam_undo_sender: Option<String>,
     menu_open: bool,
     menu_rx: Receiver<menubar::MenuAction>,
@@ -407,6 +418,12 @@ impl App {
             preview_settings: std::env::args().any(|a| a == "--settings-preview"),
             original_view: false,
             show_source: false,
+            sources: HashMap::new(),
+            page: None,
+            page_files: String::new(),
+            web_want: None,
+            #[cfg(target_os = "macos")]
+            web: None,
             spam_undo_sender: None,
             menu_open: false,
             menu_rx,
@@ -694,6 +711,8 @@ impl App {
 
     fn open_message(&mut self, id: usize) {
         self.show_source = false;
+        // A download that failed gets another chance.
+        self.sources.retain(|_, e| e.is_none());
         self.selected = Some(id);
         self.open = Some(id);
         self.thread_view = false;
@@ -902,9 +921,8 @@ fn bold(ui: &mut Ui, text: &str, size: f32, color: Color32) -> Response {
 }
 
 /// Save the message's designed (HTML) version to a temporary file and open it in the default browser.
-fn open_html(id: usize, html: &str) {
+fn open_html(id: usize, page: &str) {
     let path = std::env::temp_dir().join(format!("mail-original-{id}.html"));
-    let page = format!("<!doctype html><meta charset=\"utf-8\">{html}");
     if std::fs::write(&path, page).is_err() {
         return;
     }
@@ -941,7 +959,8 @@ fn hline(ui: &mut Ui, color: Color32) {
 }
 
 impl eframe::App for App {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        self.web_want = None;
         let now = Local::now();
         let t = ctx.input(|i| i.time);
         // Asking macOS is what registers the app in System Settings. It has to happen once
@@ -1062,6 +1081,7 @@ impl eframe::App for App {
         self.palette(ctx, t);
         self.settings_window(ctx, now, t);
         self.toast_area(ctx, t);
+        self.web_sync(ctx, frame);
         // A click or key may have changed mail while drawing: draw once more so it shows at once.
         if ctx.input(|i| !i.events.is_empty()) {
             ctx.request_repaint();
@@ -1941,7 +1961,7 @@ impl App {
         let mut job = LayoutJob::default();
         job.append(&m.subject, 0.0, TextFormat { font_id: FontId::proportional(14.0), color: pal.ink, ..Default::default() });
         // Only the start of the body can fit on one line: don't lay out the whole message.
-        let head: String = mail::readable(&m.body.chars().take(600).collect::<String>()).chars().take(300).collect();
+        let head: String = mail::readable(&m.body.chars().take(3000).collect::<String>()).chars().take(300).collect();
         let snippet: String = head.split_whitespace().collect::<Vec<_>>().join(" ");
         job.append(&snippet, 10.0, TextFormat { font_id: FontId::proportional(13.0), color: pal.muted, ..Default::default() });
         job.wrap.max_width = (right_edge - sx).max(40.0);
@@ -2164,12 +2184,18 @@ impl App {
             return;
         }
 
-        let col_w = (area.width() - 120.0).clamp(360.0, 660.0);
+        self.want_source(id);
+        let page = if self.original_view && !self.show_source { self.html_page(id) } else { None };
+        // Newsletters are laid out about 600 wide: give them that plus their own margins.
+        let col_w = (area.width() - 120.0).clamp(360.0, if page.is_some() { 760.0 } else { 660.0 });
         let col = Rect::from_min_max(pos2(area.center().x - col_w / 2.0, area.top() + 54.0), pos2(area.center().x + col_w / 2.0, area.bottom() - 74.0));
         let mut body = ui.child_ui(col, egui::Layout::top_down(egui::Align::Min), None);
         let thread = self.thread(id);
+        if let Some(page) = page {
+            self.html_card(&mut body, id, page);
+        } else {
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(&mut body, |ui| {
-            if thread.len() > 1 && self.thread_view {
+            if thread.len() > 1 && self.thread_view && !self.original_view {
                 self.bubbles(ui, &thread);
             } else {
                 self.message_card(ui, id, true);
@@ -2181,11 +2207,13 @@ impl App {
                     let label = format!("{n} other message{} from {who} today", if n > 1 { "s" } else { "" });
                     if ui.add(egui::Label::new(RichText::new(label).size(13.0).color(pal.blue)).sense(Sense::click())).clicked() {
                         self.thread_view = true;
+                        self.original_view = false;
                     }
                 }
             }
             ui.add_space(20.0);
         });
+        }
 
         // bottom: action pills and Reply
         let bottom = Rect::from_min_size(pos2(col.left(), area.bottom() - 62.0), vec2(col_w, 42.0));
@@ -2272,18 +2300,169 @@ impl App {
         }
     }
 
-    fn body_text(&self, ui: &mut Ui, body: &str) {
+    /// A message's text with its links clickable.
+    fn body_text(&self, ui: &mut Ui, body: &str, size: f32, line_height: f32) {
         let pal = self.pal();
-        let body = mail::readable(body);
-        for para in body.split("\n\n") {
-            let text = para.trim();
-            if text.is_empty() {
-                continue;
+        let lines = mail::lines(body);
+        for para in lines.split(|l| l.is_empty()).filter(|p| !p.is_empty()) {
+            let mut job = LayoutJob::default();
+            job.wrap.max_width = ui.available_width();
+            // One entry per section of the job: what a glyph leads to.
+            let mut links: Vec<Option<&str>> = Vec::new();
+            for (i, line) in para.iter().enumerate() {
+                let mut add = |text: &str, url: Option<&'_ str>| {
+                    let color = if url.is_some() { pal.link } else { pal.ink };
+                    let underline = if url.is_some() { Stroke::new(1.0, color) } else { Stroke::NONE };
+                    job.append(text, 0.0, TextFormat { font_id: FontId::proportional(size), color, line_height: Some(line_height), underline, ..Default::default() });
+                };
+                if i > 0 {
+                    add("\n", None);
+                    links.push(None);
+                }
+                for s in line {
+                    add(&s.text, s.url.as_deref());
+                    links.push(s.url.as_deref());
+                }
             }
-            ui.label(RichText::new(text).size(15.5).color(pal.ink).line_height(Some(24.0)));
+            let (pos, galley, resp) = egui::Label::new(job).wrap().selectable(true).layout_in_ui(ui);
+            if ui.is_rect_visible(resp.rect) {
+                egui::text_selection::LabelSelectionState::label_text_selection(ui, &resp, pos, galley.clone(), pal.ink, Stroke::NONE);
+            }
+            let under = resp.hover_pos().and_then(|p| {
+                let p = p - pos.to_vec2();
+                let row = galley.rows.iter().find(|r| r.rect.contains(p))?;
+                let g = row.glyphs.iter().find(|g| p.x >= g.pos.x && p.x < g.max_x())?;
+                links.get(g.section_index as usize).copied().flatten()
+            });
+            if let Some(url) = under {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                if resp.clicked() {
+                    webview::open_link(url);
+                }
+                // The label hides the address, so say where it goes.
+                resp.on_hover_text_at_pointer(url.chars().take(120).collect::<String>());
+            }
             ui.add_space(8.0);
         }
     }
+
+    /// Ask the server for a message's source when only its text came back from the cache.
+    fn want_source(&mut self, id: usize) {
+        if !self.real_mode() || self.sources.contains_key(&id) {
+            return;
+        }
+        let Some(i) = self.idx(id) else { return };
+        let m = &self.msgs[i];
+        let (None, Some(uid)) = (&m.raw, m.uid) else { return };
+        let mailbox = m.server_box.clone().unwrap_or("INBOX".into());
+        // On its way to another folder: it has no settled place to be read from.
+        if mailbox.starts_with('→') {
+            return;
+        }
+        let Some(acc) = self.cfg.accounts.get(m.account).cloned() else { return };
+        match sync::load_password(&acc.email) {
+            Ok(pw) => {
+                self.sources.insert(id, None);
+                sync::fetch_source(acc, pw, mailbox, uid, id, self.sync_tx.clone(), self.ectx.clone());
+            }
+            Err(_) => {
+                self.sources.insert(id, Some("the password is missing on this Mac".into()));
+            }
+        }
+    }
+
+    fn source_arrived(&mut self, id: usize, result: Result<sync::Fetched, String>) {
+        let Some(i) = self.idx(id) else { return };
+        let m = &mut self.msgs[i];
+        match result {
+            // The server may have renumbered its folder: make sure it is the same message.
+            Ok(f) if m.uid == Some(f.uid) && m.from_addr == f.from_addr && m.subject == f.subject => {
+                m.raw = Some(f.raw);
+                m.body = f.body;
+                self.sources.remove(&id);
+            }
+            Ok(_) => {
+                self.sources.insert(id, Some("the server returned a different message".into()));
+            }
+            Err(e) => {
+                self.sources.insert(id, Some(e));
+            }
+        }
+    }
+
+    /// The HTML page of a message, when it has one and this system can show it in the window.
+    fn html_page(&mut self, id: usize) -> Option<std::rc::Rc<String>> {
+        if !cfg!(target_os = "macos") {
+            return None;
+        }
+        let raw = self.msgs[self.idx(id)?].raw.clone();
+        let fresh = matches!(&self.page, Some((i, had, _)) if *i == id && *had == raw.is_some());
+        if !fresh {
+            let msg = raw.as_ref().and_then(|r| mail_parser::MessageParser::default().parse(r.as_slice()));
+            let page = msg.as_ref().and_then(webview::page);
+            // Pictures placed in the page have a Content-ID: they are not files to list.
+            self.page_files = msg
+                .iter()
+                .flat_map(|m| m.attachments())
+                .filter(|a| a.content_id().is_none())
+                .map(|a| a.attachment_name().unwrap_or("unnamed").to_string())
+                .collect::<Vec<_>>()
+                .join(" · ");
+            self.page = Some((id, raw.is_some(), page.map(std::rc::Rc::new)));
+        }
+        self.page.as_ref().and_then(|p| p.2.clone())
+    }
+
+    /// The message as designed: the card fills the column and the page scrolls inside it.
+    fn html_card(&mut self, ui: &mut Ui, id: usize, page: std::rc::Rc<String>) {
+        let pal = self.pal();
+        let m = self.msgs[self.idx(id).unwrap()].clone();
+        let card = ui.max_rect();
+        ui.painter().add(soft_shadow().as_shape(card, Rounding::same(18.0)));
+        ui.painter().rect_filled(card, 18.0, pal.card);
+        let mut head = ui.child_ui(Rect::from_min_max(card.min + vec2(18.0, 16.0), card.max - vec2(22.0, 0.0)), egui::Layout::top_down(egui::Align::Min), None);
+        self.card_header(&mut head, &m, true);
+        let top = head.min_rect().bottom() + 12.0;
+        let foot = Rect::from_min_max(pos2(card.left() + 18.0, card.bottom() - 46.0), pos2(card.right() - 18.0, card.bottom() - 8.0));
+        let mut foot_ui = ui.child_ui(foot, egui::Layout::left_to_right(egui::Align::Center), None);
+        if self.soft_button(&mut foot_ui, Some(Icon::Doc), "Open original in browser").clicked() {
+            open_html(id, &page);
+        }
+        self.source_buttons(&mut foot_ui, &m);
+        if !self.page_files.is_empty() {
+            let files = RichText::new(format!("Attachments · {}", self.page_files)).size(12.5).color(pal.muted);
+            foot_ui.add(egui::Label::new(files).truncate());
+        }
+        let web = Rect::from_min_max(pos2(card.left(), top), pos2(card.right(), foot.top() - 8.0));
+        if web.height() > 40.0 {
+            self.web_want = Some((id, web, page));
+        }
+    }
+
+    /// Put the HTML view where this frame asked for it, or hide it. It is drawn above
+    /// everything egui draws, so it also goes while a menu or a dialog is open.
+    #[cfg(target_os = "macos")]
+    fn web_sync(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
+        let covered = self.menu_open || self.palette_open || self.snooze.is_some() || ctx.memory(|m| m.any_popup_open());
+        match self.web_want.take().filter(|_| !covered && self.shot_path.is_none()) {
+            Some((id, rect, page)) => {
+                let z = ctx.zoom_factor();
+                let rect = Rect::from_min_max((rect.min.to_vec2() * z).round().to_pos2(), (rect.max.to_vec2() * z).round().to_pos2());
+                match self.web.as_mut() {
+                    Some(w) => w.show(id, rect, &page),
+                    None => self.web = webview::MailWeb::new(frame, id, rect, &page),
+                }
+            }
+            None => {
+                if let Some(w) = self.web.as_mut() {
+                    w.hide();
+                }
+            }
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn web_sync(&mut self, _ctx: &egui::Context, _frame: &eframe::Frame) {}
 
     /// Reader / Original switch, like the two-icon pill on the original's message card.
     fn view_toggle(&mut self, ui: &mut Ui) {
@@ -2424,72 +2603,78 @@ impl App {
 
     }
 
+    /// Top of a message card: subject, chips, view switch, sender, and the invitation if any.
+    fn card_header(&mut self, ui: &mut Ui, m: &Msg, show_toggle: bool) {
+        let pal = self.pal();
+        let to = if m.to == self.accounts[m.account].address { "Me".to_string() } else { m.to.clone() };
+        let w = ui.available_width();
+        ui.horizontal_top(|ui| {
+            ui.allocate_ui_with_layout(vec2((w - 200.0).max(120.0), 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                ui.add_space(4.0);
+                bold(ui, &m.subject, 16.5, pal.ink);
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                if show_toggle {
+                    self.view_toggle(ui);
+                }
+                let chip = |ui: &mut Ui, text: &str, bg: Color32, ink: Color32| {
+                    egui::Frame::none().fill(bg).rounding(6.0).inner_margin(egui::Margin::symmetric(8.0, 2.0)).show(ui, |ui| {
+                        ui.label(RichText::new(text).size(11.5).color(ink));
+                    });
+                };
+                if m.folder == Folder::Spam {
+                    chip(ui, "Spam", Color32::from_rgb(0xFB, 0xE4, 0xE1), Color32::from_rgb(0xC8, 0x3A, 0x2E));
+                } else {
+                    let (bg, ink) = if m.bucket == Bucket::Primary { (pal.rust_bg, pal.rust) } else { (pal.chip_bg, pal.chip_ink) };
+                    chip(ui, m.bucket.name(), bg, ink);
+                }
+                if let Some(a) = m.attention {
+                    chip(ui, a, pal.rust_bg, pal.rust);
+                }
+            });
+        });
+        ui.add_space(8.0);
+        hline(ui, pal.faint);
+        ui.add_space(14.0);
+        let mut open_sender = false;
+        ui.horizontal(|ui| {
+            let (r, resp) = ui.allocate_exact_size(Vec2::splat(40.0), Sense::click());
+            paint_avatar(ui.painter(), r.center(), 15.0, &m.from_name, None, pal.card);
+            if resp.on_hover_text("About this sender").clicked() {
+                open_sender = true;
+            }
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                ui.horizontal(|ui| {
+                    if ui.add(egui::Label::new(RichText::new(&m.from_name).size(14.0).strong()).sense(Sense::click()))
+                        .on_hover_text("About this sender")
+                        .clicked()
+                    {
+                        open_sender = true;
+                    }
+                    if m.attention == Some("Payment failed") || m.folder == Folder::Spam {
+                        ui.label(RichText::new("⚠").size(12.0).color(Color32::from_rgb(0xC8, 0x3A, 0x2E)));
+                    }
+                    ui.label(RichText::new(fmt_when(m.received)).size(12.5).color(pal.muted));
+                });
+                ui.label(RichText::new(format!("{to}, {}", m.from_addr)).size(12.5).color(pal.muted));
+            });
+        });
+        if open_sender {
+            self.sender_open = Some(m.from_addr.clone());
+        }
+        if m.invite.is_some() {
+            ui.add_space(12.0);
+            self.invite_card(ui, m.id);
+        }
+    }
+
     fn message_card(&mut self, ui: &mut Ui, id: usize, show_toggle: bool) {
         let pal = self.pal();
         let m = self.msgs[self.idx(id).unwrap()].clone();
-        let to = if m.to == self.accounts[m.account].address { "Me".to_string() } else { m.to.clone() };
         egui::Frame::none().fill(pal.card).rounding(18.0).shadow(soft_shadow()).inner_margin(egui::Margin { left: 18.0, right: 22.0, top: 16.0, bottom: 24.0 }).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            let w = ui.available_width();
-            ui.horizontal_top(|ui| {
-                ui.allocate_ui_with_layout(vec2((w - 200.0).max(120.0), 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
-                    ui.add_space(4.0);
-                    bold(ui, &m.subject, 16.5, pal.ink);
-                });
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                    if show_toggle {
-                        self.view_toggle(ui);
-                    }
-                    let chip = |ui: &mut Ui, text: &str, bg: Color32, ink: Color32| {
-                        egui::Frame::none().fill(bg).rounding(6.0).inner_margin(egui::Margin::symmetric(8.0, 2.0)).show(ui, |ui| {
-                            ui.label(RichText::new(text).size(11.5).color(ink));
-                        });
-                    };
-                    if m.folder == Folder::Spam {
-                        chip(ui, "Spam", Color32::from_rgb(0xFB, 0xE4, 0xE1), Color32::from_rgb(0xC8, 0x3A, 0x2E));
-                    } else {
-                        let (bg, ink) = if m.bucket == Bucket::Primary { (pal.rust_bg, pal.rust) } else { (pal.chip_bg, pal.chip_ink) };
-                        chip(ui, m.bucket.name(), bg, ink);
-                    }
-                    if let Some(a) = m.attention {
-                        chip(ui, a, pal.rust_bg, pal.rust);
-                    }
-                });
-            });
-            ui.add_space(8.0);
-            hline(ui, pal.faint);
-            ui.add_space(14.0);
-            let mut open_sender = false;
-            ui.horizontal(|ui| {
-                let (r, resp) = ui.allocate_exact_size(Vec2::splat(40.0), Sense::click());
-                paint_avatar(ui.painter(), r.center(), 15.0, &m.from_name, None, pal.card);
-                if resp.on_hover_text("About this sender").clicked() {
-                    open_sender = true;
-                }
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 2.0;
-                    ui.horizontal(|ui| {
-                        if ui.add(egui::Label::new(RichText::new(&m.from_name).size(14.0).strong()).sense(Sense::click()))
-                            .on_hover_text("About this sender")
-                            .clicked()
-                        {
-                            open_sender = true;
-                        }
-                        if m.attention == Some("Payment failed") || m.folder == Folder::Spam {
-                            ui.label(RichText::new("⚠").size(12.0).color(Color32::from_rgb(0xC8, 0x3A, 0x2E)));
-                        }
-                        ui.label(RichText::new(fmt_when(m.received)).size(12.5).color(pal.muted));
-                    });
-                    ui.label(RichText::new(format!("{to}, {}", m.from_addr)).size(12.5).color(pal.muted));
-                });
-            });
-            if open_sender {
-                self.sender_open = Some(m.from_addr.clone());
-            }
-            if m.invite.is_some() {
-                ui.add_space(12.0);
-                self.invite_card(ui, id);
-            }
+            self.card_header(ui, &m, show_toggle);
             ui.add_space(10.0);
             ui.horizontal_top(|ui| {
                 ui.add_space(48.0);
@@ -2499,17 +2684,43 @@ impl App {
                     if self.original_view {
                         self.original_body(ui, &m);
                     } else {
-                        self.body_text(ui, &m.body);
+                        self.body_text(ui, &m.body, 15.5, 24.0);
                     }
                 });
             });
         });
     }
 
+    fn source_buttons(&mut self, ui: &mut Ui, m: &Msg) {
+        let label = if self.show_source { "Hide source" } else { "Show source" };
+        if self.soft_button(ui, None, label).clicked() {
+            self.show_source = !self.show_source;
+        }
+        if self.soft_button(ui, None, "Copy source").clicked() {
+            ui.ctx().copy_text(String::from_utf8_lossy(&source_of(m)).into_owned());
+        }
+        let size = m.raw.as_ref().map_or(m.body.len(), |r| r.len());
+        ui.label(RichText::new(format!("{} KB", (size + 1023) / 1024)).size(12.5).color(self.pal().muted));
+    }
+
     /// The message as it was sent: its headers, its text untouched, its attachments,
     /// its designed (HTML) version in the browser, and the full source.
     fn original_body(&mut self, ui: &mut Ui, m: &Msg) {
         let pal = self.pal();
+        match self.sources.get(&m.id) {
+            Some(None) => {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(RichText::new("Downloading the original…").size(13.5).color(pal.muted));
+                });
+                ui.add_space(12.0);
+            }
+            Some(Some(e)) => {
+                ui.label(RichText::new(format!("The original couldn't be downloaded: {e}. This is the text kept on this Mac.")).size(13.0).color(pal.rust));
+                ui.add_space(12.0);
+            }
+            None => {}
+        }
         let raw = source_of(m);
         let parsed = mail_parser::MessageParser::default().parse(&raw);
         let Some(msg) = parsed else {
@@ -2556,8 +2767,8 @@ impl App {
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new("This message has a designed version.").size(13.5));
                 if self.soft_button(ui, Some(Icon::Doc), "Open original in browser").clicked() {
-                    if let Some(html) = msg.body_html(0) {
-                        open_html(m.id, &html);
+                    if let Some(page) = webview::page(&msg) {
+                        open_html(m.id, &page);
                     }
                 }
             });
@@ -2578,16 +2789,7 @@ impl App {
         ui.add(egui::Label::new(RichText::new(text.trim_end()).size(14.5).line_height(Some(22.0))).wrap().selectable(true));
         ui.add_space(14.0);
 
-        ui.horizontal(|ui| {
-            let label = if self.show_source { "Hide source" } else { "Show source" };
-            if self.soft_button(ui, None, label).clicked() {
-                self.show_source = !self.show_source;
-            }
-            if self.soft_button(ui, None, "Copy source").clicked() {
-                ui.ctx().copy_text(String::from_utf8_lossy(&raw).into_owned());
-            }
-            ui.label(RichText::new(format!("{} KB", (raw.len() + 1023) / 1024)).size(12.5).color(pal.muted));
-        });
+        ui.horizontal(|ui| self.source_buttons(ui, m));
         if self.show_source {
             ui.add_space(8.0);
             let shown = &raw[..raw.len().min(300 * 1024)];
@@ -2616,13 +2818,6 @@ impl App {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| self.view_toggle(ui));
         });
         ui.add_space(22.0);
-        if self.original_view {
-            for id in thread {
-                self.message_card(ui, *id, false);
-                ui.add_space(14.0);
-            }
-            return;
-        }
         for (n, id) in thread.iter().enumerate() {
             let m = self.msgs[self.idx(*id).unwrap()].clone();
             // The card belongs to its own message, never to the thread: a thread groups by
@@ -2653,7 +2848,7 @@ impl App {
                 let inner = ui.allocate_ui_with_layout(vec2(bubble_w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
                     egui::Frame::none().fill(pal.card).rounding(18.0).shadow(soft_shadow()).inner_margin(egui::Margin::symmetric(18.0, 14.0)).show(ui, |ui| {
                         ui.set_max_width(bubble_w - 36.0);
-                        ui.add(egui::Label::new(RichText::new(m.body.trim()).size(14.0).line_height(Some(21.0))).wrap());
+                        self.body_text(ui, &m.body, 14.0, 21.0);
                     })
                 });
                 let b = inner.inner.response.rect;
@@ -2778,8 +2973,9 @@ impl App {
                         });
                     });
                     ui.add_space(8.0);
-                    let long = m.body.chars().count() > 420;
-                    let text: String = if long && !self.compose.show_full { format!("{}…", m.body.chars().take(420).collect::<String>().trim_end()) } else { m.body.clone() };
+                    let body = mail::readable(&m.body);
+                    let long = body.chars().count() > 420;
+                    let text: String = if long && !self.compose.show_full { format!("{}…", body.chars().take(420).collect::<String>().trim_end()) } else { body };
                     ui.add(egui::Label::new(RichText::new(text).size(13.0).line_height(Some(19.0))).wrap().selectable(true));
                     if long {
                         ui.add_space(8.0);

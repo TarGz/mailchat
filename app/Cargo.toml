@@ -1,6 +1,6 @@
 [package]
 name = "mailchat"
-version = "0.9.0"
+version = "0.10.0"
 edition = "2021"
 
 [[bin]]
@@ -27,6 +27,8 @@ objc2-user-notifications = "0.3"
 block2 = "0.6"
 ureq = "2"
 lettre = { version = "0.11", default-features = false, features = ["smtp-transport", "builder", "hostname", "native-tls"] }
+base64 = "0.22"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 muda = "0.15"
+wry = { version = "0.58.2", default-features = false }

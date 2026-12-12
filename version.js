@@ -1,8 +1,20 @@
 // MailChat version. Must match `version` in app/Cargo.toml, which the binary reads.
 // Every commit bumps both together and adds an entry at the top of CHANGELOG.
-const VERSION = "0.9.0";
+const VERSION = "0.10.0";
 
 const CHANGELOG = [
+  {
+    version: "0.10.0",
+    date: "2026-12-12",
+    changes: [
+      "The original view shows the designed (HTML) version of a message inside the window, pictures included. It used to show raw text and a button to the browser",
+      "Links are clickable in both views. The reader view used to strip them: the label now carries the link, and hovering shows the address",
+      "Mail that only has an HTML version keeps its links in the reader view",
+      "A message read from the local cache downloads its original again when opened, so the HTML view also works after a relaunch",
+      "Scripts, frames and forms in a mail are blocked, and only web and mail addresses can be opened from one. Remote pictures do load",
+      "Open original in browser, Show source and Copy source sit under the page; the full headers are in Show source",
+    ],
+  },
   {
     version: "0.9.0",
     date: "2026-12-06",
