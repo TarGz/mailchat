@@ -1,8 +1,24 @@
 // MailChat version. Must match `version` in app/Cargo.toml, which the binary reads.
 // Every commit bumps both together and adds an entry at the top of CHANGELOG.
-const VERSION = "0.10.0";
+const VERSION = "0.11.0";
 
 const CHANGELOG = [
+  {
+    version: "0.11.0",
+    date: "2026-12-14",
+    changes: [
+      "The search field stays where it is, at the top left: you type in it and the results drop down right below. The window in the middle of the screen is gone",
+      "Enter opens a results page that searches all your mail on the server, however old, in every account at once. Mail on this Mac shows straight away and the rest joins it as each account answers",
+      "An old message opens from the results with the full reader: both views, reply, star, delete. Before a change is sent, the server is asked again that it is the same message",
+      "Gmail is searched in one go through All Mail. Other servers are searched folder by folder, except Trash, Junk and Drafts",
+      "Better text view: it is now built from the designed version of a mail, so titles, bold, lists, quotes and links are kept. Text-only mail no longer breaks in the middle of a sentence",
+      "Every mail opens on the text view",
+      "On an opened mail, A archives and S marks as spam. Snooze has no shortcut any more: it stays on its button and in the menu",
+      "Settings → Appearance: Light, Dark or Follow system, with one color for each. The choice is saved and shared between your Macs; it used to be forgotten at every launch",
+      "Pressing ⌥ twice while writing no longer replaces the draft with an empty reply",
+      "Star, read and move changes are tracked per folder, so two messages with the same number in two folders can't be mixed up",
+    ],
+  },
   {
     version: "0.10.0",
     date: "2026-12-12",

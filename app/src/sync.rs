@@ -1,5 +1,7 @@
 // Real IMAP accounts: settings on disk, passwords in the system keychain, sync on a background thread.
+use crate::Background;
 use chrono::{DateTime, Duration, Local, TimeZone};
+use eframe::egui::Theme;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::mpsc::Sender;
@@ -50,6 +52,58 @@ impl Default for NotifySettings {
     }
 }
 
+#[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Debug)]
+#[serde(rename_all = "snake_case")]
+pub enum Mode {
+    System,
+    Light,
+    Dark,
+}
+
+/// Light, Dark or the system's choice, and the background each one uses.
+#[derive(Clone, Copy, Serialize, PartialEq, Debug)]
+pub struct Appearance {
+    pub mode: Mode,
+    pub light: Background,
+    pub dark: Background,
+}
+
+impl Default for Appearance {
+    fn default() -> Self {
+        Appearance { mode: Mode::Light, light: Background::Paper, dark: Background::Graphite }
+    }
+}
+
+/// Read by hand, and never fails: a value this version doesn't know (written by a newer
+/// MailChat on another Mac) takes its default. An error here would make the whole settings
+/// file unreadable, accounts included.
+impl<'de> Deserialize<'de> for Appearance {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        fn field<T: serde::de::DeserializeOwned>(v: &serde_json::Value, key: &str) -> Option<T> {
+            v.get(key).and_then(|x| serde_json::from_value(x.clone()).ok())
+        }
+        let v = serde_json::Value::deserialize(d)?;
+        let base = Appearance::default();
+        Ok(Appearance {
+            mode: field(&v, "mode").unwrap_or(base.mode),
+            light: field(&v, "light").filter(|b: &Background| !b.dark()).unwrap_or(base.light),
+            dark: field(&v, "dark").filter(|b: &Background| b.dark()).unwrap_or(base.dark),
+        })
+    }
+}
+
+impl Appearance {
+    /// The background to draw with. A system that doesn't say counts as light.
+    pub fn background(&self, system: Option<Theme>) -> Background {
+        let dark = match self.mode {
+            Mode::System => system == Some(Theme::Dark),
+            Mode::Light => false,
+            Mode::Dark => true,
+        };
+        if dark { self.dark } else { self.light }
+    }
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Config {
     #[serde(default)]
@@ -61,6 +115,8 @@ pub struct Config {
     /// Senders marked as spam: their new mail goes straight to Spam.
     #[serde(default)]
     pub spam_senders: Vec<String>,
+    #[serde(default)]
+    pub appearance: Appearance,
 }
 
 /// Where settings.json lives: the MailChat folder in iCloud Drive when iCloud Drive is on
@@ -259,6 +315,22 @@ pub struct SyncResult {
     pub sent_box: Option<String>,
 }
 
+/// What a message must look like on the server before it is changed. For mail a search found:
+/// its id is the only thing held on to, and a server may give an id to another message.
+#[derive(Clone)]
+pub struct Expect {
+    pub uid: u32,
+    pub from_addr: String,
+    pub subject: String,
+    pub received: DateTime<Local>,
+}
+
+impl Expect {
+    fn is(&self, uid: u32, from_addr: &str, subject: &str, received: DateTime<Local>) -> bool {
+        self.uid == uid && self.from_addr == from_addr && self.subject == subject && self.received == received
+    }
+}
+
 /// A change made in MailChat that goes back to the server.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Change {
@@ -288,7 +360,7 @@ pub enum SyncEvent {
     Done { email: String, result: SyncResult, connect_only: bool },
     Failed { email: String, error: String, connect_only: bool },
     /// A change sent to the server finished (error is None) or failed.
-    Changed { email: String, uids: Vec<u32>, change: Change, error: Option<String> },
+    Changed { email: String, mailbox: String, uids: Vec<u32>, change: Change, error: Option<String> },
     /// A message from the outbox was sent (its raw text) or refused.
     Sent { email: String, out_id: usize, result: Result<Vec<u8>, String> },
     /// An invitation answer went out (or did not). No outbox entry stands behind it.
@@ -341,15 +413,16 @@ pub fn start(
     });
 }
 
-/// Send one change for some messages of one folder to the server, on its own thread.
-pub fn send_change(account: ImapAccount, password: String, mailbox: String, uids: Vec<u32>, change: Change, tx: Sender<SyncEvent>, ctx: eframe::egui::Context) {
+/// Send one change for some messages of one folder to the server, on its own thread. Nothing is
+/// changed unless every message in `expect` is still the one described.
+pub fn send_change(account: ImapAccount, password: String, mailbox: String, uids: Vec<u32>, expect: Vec<Expect>, change: Change, tx: Sender<SyncEvent>, ctx: eframe::egui::Context) {
     std::thread::spawn(move || {
-        let error = apply_change(&account, &password, &mailbox, &uids, change).err();
+        let error = apply_change(&account, &password, &mailbox, &uids, &expect, change).err();
         match &error {
             None => eprintln!("[mailchat] {}: server updated · {change:?} · {} message(s) in {mailbox}", account.email, uids.len()),
             Some(e) => eprintln!("[mailchat] {}: server update failed · {change:?} · {e}", account.email),
         }
-        let _ = tx.send(SyncEvent::Changed { email: account.email.clone(), uids, change, error });
+        let _ = tx.send(SyncEvent::Changed { email: account.email.clone(), mailbox, uids, change, error });
         ctx.request_repaint();
     });
 }
@@ -372,13 +445,51 @@ pub fn fetch_source(account: ImapAccount, password: String, mailbox: String, uid
     });
 }
 
-fn apply_change(a: &ImapAccount, password: &str, mailbox: &str, uids: &[u32], change: Change) -> Result<(), String> {
+/// Are these still the messages we mean? Read in the folder that is open, just before a change.
+fn check_expected(session: &mut Session, expect: &[Expect]) -> Result<(), String> {
+    for e in expect {
+        let got = session
+            .uid_fetch(e.uid.to_string(), "(UID INTERNALDATE BODY.PEEK[HEADER.FIELDS (FROM SUBJECT)])")
+            .map_err(|e| e.to_string())?;
+        let same = got.iter().any(|f| {
+            let (Some(uid), Some(date), Some(header)) = (f.uid, f.internal_date(), f.header()) else { return false };
+            let msg = mail_parser::MessageParser::default().parse(header);
+            let from = msg.as_ref().and_then(|m| m.from()).and_then(|a| a.first()).and_then(|x| x.address()).unwrap_or("").to_lowercase();
+            let subject = msg.as_ref().and_then(|m| m.subject()).unwrap_or("(no subject)");
+            e.is(uid, &from, subject, date.with_timezone(&Local))
+        });
+        if !same {
+            return Err("this message is no longer where the search found it".into());
+        }
+    }
+    Ok(())
+}
+
+/// Move exactly these messages, or nothing. Without MOVE, the usual way ends with an EXPUNGE
+/// that also erases whatever else was marked deleted in the folder: not for a folder the
+/// person may be using in another app.
+fn move_only(session: &mut Session, set: &str, target: &str) -> Result<(), String> {
+    let (has_move, has_uidplus) = session.capabilities().map(|c| (c.has_str("MOVE"), c.has_str("UIDPLUS"))).map_err(|e| e.to_string())?;
+    if has_move {
+        return session.uid_mv(set, target).map_err(|e| e.to_string());
+    }
+    if !has_uidplus {
+        return Err("this server can't move a single message safely".into());
+    }
+    let quoted = format!("\"{}\"", target.replace('\\', "\\\\").replace('"', "\\\""));
+    session.uid_copy(set, quoted).map_err(|e| e.to_string())?;
+    session.uid_store(set, "+FLAGS.SILENT (\\Deleted)").map_err(|e| e.to_string())?;
+    session.uid_expunge(set).map(|_| ()).map_err(|e| e.to_string())
+}
+
+fn apply_change(a: &ImapAccount, password: &str, mailbox: &str, uids: &[u32], expect: &[Expect], change: Change) -> Result<(), String> {
     let mut session = connect(a, password)?;
     let set = uids.iter().map(|u| u.to_string()).collect::<Vec<_>>().join(",");
     let result = (|| -> Result<(), String> {
         match change {
             Change::Seen(_) | Change::Flagged(_) => {
                 session.select(mailbox).map_err(|e| format!("{mailbox}: {e}"))?;
+                check_expected(&mut session, expect)?;
                 let q = match change {
                     Change::Seen(true) => "+FLAGS.SILENT (\\Seen)",
                     Change::Seen(false) => "-FLAGS.SILENT (\\Seen)",
@@ -390,7 +501,13 @@ fn apply_change(a: &ImapAccount, password: &str, mailbox: &str, uids: &[u32], ch
             Change::Move(dest) => {
                 let target = find_box(&mut session, dest_kind(dest)).ok_or(format!("No {} folder on the server", dest.name()))?;
                 session.select(mailbox).map_err(|e| format!("{mailbox}: {e}"))?;
-                if session.uid_mv(&set, &target).is_err() {
+                check_expected(&mut session, expect)?;
+                if !expect.is_empty() {
+                    // Already there (archiving what is in the archive): nothing to do.
+                    if target != mailbox {
+                        move_only(&mut session, &set, &target)?;
+                    }
+                } else if session.uid_mv(&set, &target).is_err() {
                     // Servers without MOVE: copy, mark deleted, expunge.
                     session.uid_copy(&set, &target).map_err(|e| e.to_string())?;
                     session.uid_store(&set, "+FLAGS.SILENT (\\Deleted)").map_err(|e| e.to_string())?;
@@ -451,7 +568,7 @@ fn find_box(session: &mut imap::Session<native_tls::TlsStream<std::net::TcpStrea
     None
 }
 
-fn parse_fetch(f: &imap::types::Fetch, own: &str) -> Option<Fetched> {
+pub(crate) fn parse_fetch(f: &imap::types::Fetch, own: &str) -> Option<Fetched> {
     let uid = f.uid?;
     let raw = f.body().unwrap_or_default();
     let msg = mail_parser::MessageParser::default().parse(raw)?;
@@ -727,4 +844,83 @@ fn deliver(a: &ImapAccount, password: &str, m: &OutMail) -> Result<Vec<u8>, Stri
         .build();
     transport.send(&msg).map_err(|e| format!("{host}:{port} refused it: {e}"))?;
     Ok(msg.formatted())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A settings file with one account, and whatever else is passed in.
+    fn read(extra: &str) -> Config {
+        let s = format!(
+            r#"{{"accounts":[{{"email":"a@example.com","host":"imap.example.com","port":993,"username":"a"}}],
+                "sync":{{"interval_minutes":15,"days":90,"max_messages":500}},"spam_senders":["x@example.com"]{extra}}}"#
+        );
+        let c: Config = serde_json::from_str(&s).expect("settings must stay readable");
+        assert_eq!(c.accounts.len(), 1);
+        assert_eq!(c.accounts[0].email, "a@example.com");
+        assert_eq!(c.sync.days, 90);
+        assert_eq!(c.spam_senders, ["x@example.com"]);
+        c
+    }
+
+    #[test]
+    fn settings_without_appearance_keep_accounts_and_look() {
+        let a = read("").appearance;
+        assert_eq!(a, Appearance { mode: Mode::Light, light: Background::Paper, dark: Background::Graphite });
+        // Whatever macOS is set to, an existing install looks as it did.
+        assert_eq!(a.background(Some(Theme::Dark)), Background::Paper);
+    }
+
+    #[test]
+    fn unknown_appearance_values_keep_accounts() {
+        // One bad value costs only itself.
+        let a = read(r#","appearance":{"mode":"sepia","light":"sand","dark":"black"}"#).appearance;
+        assert_eq!(a, Appearance { mode: Mode::Light, light: Background::Sand, dark: Background::Black });
+        // A missing one, an unknown colour, a light colour in the dark place.
+        let a = read(r#","appearance":{"mode":"dark","light":"mauve","dark":"paper"}"#).appearance;
+        assert_eq!(a, Appearance { mode: Mode::Dark, ..Default::default() });
+        for odd in ["null", "3", r#""dark""#, "[]", "{}", r#"{"mode":7,"light":null,"dark":{}}"#] {
+            assert_eq!(read(&format!(r#","appearance":{odd}"#)).appearance, Appearance::default(), "{odd}");
+        }
+    }
+
+    #[test]
+    fn appearance_round_trip() {
+        for mode in [Mode::System, Mode::Light, Mode::Dark] {
+            for light in Background::LIGHT {
+                for dark in Background::DARK {
+                    let mut c = read("");
+                    c.appearance = Appearance { mode, light, dark };
+                    let back: Config = serde_json::from_str(&serde_json::to_string_pretty(&c).unwrap()).unwrap();
+                    assert_eq!(back.appearance, c.appearance);
+                    assert_eq!(back.accounts.len(), 1);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_change_needs_the_very_same_message() {
+        let at = Local::now();
+        let e = Expect { uid: 7, from_addr: "a@example.com".into(), subject: "Hello".into(), received: at };
+        assert!(e.is(7, "a@example.com", "Hello", at));
+        assert!(!e.is(8, "a@example.com", "Hello", at));
+        assert!(!e.is(7, "b@example.com", "Hello", at));
+        assert!(!e.is(7, "a@example.com", "Hello again", at));
+        // The next issue of the same newsletter.
+        assert!(!e.is(7, "a@example.com", "Hello", at + Duration::days(7)));
+    }
+
+    #[test]
+    fn background_follows_mode_and_system() {
+        let a = |mode| Appearance { mode, light: Background::Sand, dark: Background::Black };
+        for sys in [None, Some(Theme::Light), Some(Theme::Dark)] {
+            assert_eq!(a(Mode::Light).background(sys), Background::Sand);
+            assert_eq!(a(Mode::Dark).background(sys), Background::Black);
+        }
+        assert_eq!(a(Mode::System).background(None), Background::Sand);
+        assert_eq!(a(Mode::System).background(Some(Theme::Light)), Background::Sand);
+        assert_eq!(a(Mode::System).background(Some(Theme::Dark)), Background::Black);
+    }
 }

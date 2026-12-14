@@ -2,10 +2,13 @@
 // Rules follow MECHANICS.md; the look follows the person's screenshots of the original.
 mod icons;
 mod cache;
+mod finder;
 mod invite;
 mod notify;
 mod mail;
 mod menubar;
+mod rich;
+mod search;
 mod settings;
 mod sync;
 mod update;
@@ -34,7 +37,6 @@ const NEXT_WEEK_HOUR: u32 = 9;
 const TRIAL_SECONDS: f64 = 604_800.0;
 const SECONDS_PER_DAY: f64 = 86_400.0;
 const UNDO_SEND_SECONDS: f64 = 5.0;
-const PALETTE_CAP: usize = 100;
 const DOUBLE_PRESS_SECONDS: f64 = 0.4;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
@@ -49,7 +51,9 @@ enum View {
     Trash,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// Written by name in settings.json ("light_gray"): renaming one loses the person's choice.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 enum Background {
     Paper,
     Sand,
@@ -59,7 +63,8 @@ enum Background {
 }
 
 impl Background {
-    const ALL: [Background; 5] = [Background::Paper, Background::Sand, Background::LightGray, Background::Graphite, Background::Black];
+    const LIGHT: [Background; 3] = [Background::Paper, Background::Sand, Background::LightGray];
+    const DARK: [Background; 2] = [Background::Graphite, Background::Black];
     fn name(self) -> &'static str {
         match self {
             Background::Paper => "Default",
@@ -218,9 +223,15 @@ struct App {
     outbox: Vec<Outgoing>,
     next_id: usize,
     snooze: Option<SnoozeDialog>,
-    palette_open: bool,
-    palette_query: String,
+    /// The search field at the top left, and the page Enter opens.
+    find: finder::Field,
+    results: Option<finder::Results>,
+    /// Number of the newest server search.
+    last_run: u64,
+    search_tx: Sender<search::SearchEvent>,
+    search_rx: Receiver<search::SearchEvent>,
     settings_open: bool,
+    /// The background in use this frame, worked out from cfg.appearance and the system theme.
     background: Background,
     show_read_today: bool,
     compact: bool,
@@ -249,6 +260,8 @@ struct App {
     sources: HashMap<usize, Option<String>>,
     /// The open message's HTML page: (message, had its source, page if it has one).
     page: Option<(usize, bool, Option<std::rc::Rc<String>>)>,
+    /// Text views already worked out: message → (had its source, what to draw).
+    texts: std::cell::RefCell<HashMap<usize, (bool, std::rc::Rc<rich::Text>)>>,
     /// Its attached files, by name.
     page_files: String,
     /// Where this frame wants the HTML view; None hides it.
@@ -291,8 +304,8 @@ struct App {
     update_rx: Receiver<update::UpdateEvent>,
     // changes going back to the mail server
     ectx: egui::Context,
-    /// (account, server id) of messages with a read/star/move change on its way.
-    pending_flags: std::collections::HashSet<(usize, u32)>,
+    /// (account, folder, id there) of messages with a read/star/move change on its way.
+    pending_flags: std::collections::HashSet<(String, String, u32)>,
     /// Moves held back until the Undo window has passed: (message id, when, where to).
     pending_moves: Vec<(usize, f64, sync::Dest)>,
     // speed: message id → position, and each view's list for the current frame
@@ -314,17 +327,22 @@ enum UpdateState {
 }
 
 impl App {
-    fn new(cc: &eframe::CreationContext<'_>, shot_path: Option<String>) -> Self {
+    fn new(ctx: &egui::Context, shot_path: Option<String>) -> Self {
         // Inter, the typeface the original ships (SIL Open Font License, see assets/Inter-OFL.txt).
         let mut fonts = egui::FontDefinitions::default();
         fonts.font_data.insert("inter".into(), egui::FontData::from_static(include_bytes!("../assets/Inter.ttf")));
         fonts.families.get_mut(&FontFamily::Proportional).unwrap().insert(0, "inter".into());
-        cc.egui_ctx.set_fonts(fonts);
+        ctx.set_fonts(fonts);
 
         let now = Local::now();
         // The screenshot check always uses the sample mail; otherwise saved accounts replace it.
         let (cfg, cfg_pending) = if shot_path.is_some() {
-            (sync::Config::default(), false)
+            let mut c = sync::Config::default();
+            // --dark: the check in Dark mode. Only here, so it can never reach the real settings.
+            if std::env::args().any(|a| a == "--dark") {
+                c.appearance.mode = sync::Mode::Dark;
+            }
+            (c, false)
         } else {
             match sync::load_config() {
                 sync::Loaded::Ok(c) => (c, false),
@@ -335,7 +353,7 @@ impl App {
         let cfg_mtime = sync::modified();
         let (update_tx, update_rx) = channel();
         let update_state = if shot_path.is_none() {
-            update::start(update_tx.clone(), cc.egui_ctx.clone());
+            update::start(update_tx.clone(), ctx.clone());
             UpdateState::Checking
         } else {
             UpdateState::Idle
@@ -366,7 +384,9 @@ impl App {
         }
         let (sync_tx, sync_rx) = channel();
         let (menu_tx, menu_rx) = channel();
-        let menubar = menubar::install(cc.egui_ctx.clone(), menu_tx);
+        let (search_tx, search_rx) = channel();
+        // macOS only lets the main thread make menus, and tests run on others.
+        let menubar = if cfg!(test) { None } else { menubar::install(ctx.clone(), menu_tx) };
         let memories = HashMap::new();
         for m in msgs.iter_mut() {
             m.bucket = classify(m, &memories);
@@ -386,8 +406,11 @@ impl App {
             outbox: Vec::new(),
             next_id,
             snooze: None,
-            palette_open: false,
-            palette_query: String::new(),
+            find: Default::default(),
+            results: None,
+            last_run: 0,
+            search_tx,
+            search_rx,
             settings_open: false,
             background: Background::Paper,
             show_read_today: false,
@@ -420,6 +443,7 @@ impl App {
             show_source: false,
             sources: HashMap::new(),
             page: None,
+            texts: Default::default(),
             page_files: String::new(),
             web_want: None,
             #[cfg(target_os = "macos")]
@@ -436,7 +460,7 @@ impl App {
             update_state,
             update_tx,
             update_rx,
-            ectx: cc.egui_ctx.clone(),
+            ectx: ctx.clone(),
             pending_flags: Default::default(),
             pending_moves: Vec::new(),
             id_index: HashMap::new(),
@@ -465,7 +489,14 @@ impl App {
         if self.id_index.len() != self.msgs.len() || self.msgs.iter().enumerate().any(|(i, m)| self.id_index.get(&m.id) != Some(&i)) {
             self.id_index = self.msgs.iter().enumerate().map(|(i, m)| (m.id, i)).collect();
         }
+        self.forget_lists();
+    }
+
+    fn forget_lists(&mut self) {
         self.list_cache.borrow_mut().clear();
+        if let Some(r) = &self.results {
+            r.rows.borrow_mut().take();
+        }
     }
 
     fn visible(&self, m: &Msg) -> bool {
@@ -473,7 +504,7 @@ impl App {
     }
 
     fn in_view(&self, m: &Msg, view: View, now: DateTime<Local>) -> bool {
-        if !self.visible(m) {
+        if m.found.is_some() || !self.visible(m) {
             return false;
         }
         let inbox = m.folder == Folder::Inbox && m.snoozed_until.is_none();
@@ -541,11 +572,15 @@ impl App {
     fn thread(&self, id: usize) -> Vec<usize> {
         let Some(i) = self.idx(id) else { return vec![] };
         let m = &self.msgs[i];
+        if m.found.is_some() {
+            return vec![id];
+        }
         let mut v: Vec<&Msg> = self
             .msgs
             .iter()
             .filter(|o| {
-                o.from_addr == m.from_addr
+                o.found.is_none()
+                    && o.from_addr == m.from_addr
                     && o.folder == m.folder
                     && o.received.date_naive() == m.received.date_naive()
                     && o.snoozed_until == m.snoozed_until
@@ -575,11 +610,21 @@ impl App {
         if self.open == Some(id) {
             self.open = None;
         }
-        self.selected = next;
+        self.selected = if self.results.is_some() { None } else { next };
+    }
+
+    /// The message an action from the keyboard, the menu bar or the search field is about: the
+    /// open one, else the row chosen in the list when that list is on screen.
+    fn current(&self) -> Option<usize> {
+        self.open.or(if self.results.is_none() { self.selected } else { None })
     }
 
     fn move_to(&mut self, id: usize, folder: Folder, t: f64) {
         if let Some(snap) = self.snapshot(id) {
+            if folder == Folder::Archive && snap.1.found.is_some() && snap.1.folder != Folder::Inbox {
+                self.toast(t, "This search result can't be archived from MailChat", None);
+                return;
+            }
             self.msgs[snap.0].folder = folder;
             self.msgs[snap.0].snoozed_until = None;
             let text = match folder {
@@ -609,6 +654,10 @@ impl App {
     /// Move to Spam and send this sender's future mail there too.
     fn mark_spam(&mut self, id: usize, t: f64) {
         let Some(snap) = self.snapshot(id) else { return };
+        if snap.1.found.is_some() && snap.1.folder == Folder::Sent {
+            self.toast(t, "Sent mail can't be marked as spam", None);
+            return;
+        }
         let addr = snap.1.from_addr.clone();
         self.msgs[snap.0].folder = Folder::Spam;
         self.msgs[snap.0].snoozed_until = None;
@@ -644,7 +693,7 @@ impl App {
             self.memories.insert(sender.clone(), bucket);
             let mut backfilled = 0;
             for m in self.msgs.iter_mut() {
-                if m.from_addr == sender {
+                if m.found.is_none() && m.from_addr == sender {
                     if m.bucket != bucket && m.id != id {
                         backfilled += 1;
                     }
@@ -662,6 +711,9 @@ impl App {
     fn reclassify_all(&mut self, t: f64) {
         let mut changed = 0;
         for i in 0..self.msgs.len() {
+            if self.msgs[i].found.is_some() {
+                continue;
+            }
             let b = classify(&self.msgs[i], &self.memories);
             if self.msgs[i].bucket != b {
                 changed += 1;
@@ -672,7 +724,7 @@ impl App {
     }
 
     fn block(&mut self, addr: String, t: f64) {
-        let n = self.msgs.iter().filter(|m| m.from_addr == addr).count();
+        let n = self.msgs.iter().filter(|m| m.found.is_none() && m.from_addr == addr).count();
         self.blocked.insert(addr.clone());
         self.toast(t, format!("Blocked {addr} · {n} messages hidden on this Mac"), None);
         if let Some(o) = self.open {
@@ -694,6 +746,12 @@ impl App {
     }
 
     fn open_reply(&mut self, id: usize) {
+        // Its text and its Message-ID are still on the server: an answer needs both.
+        if self.idx(id).map_or(false, |i| self.msgs[i].headers_only()) {
+            let t = self.ectx.input(|i| i.time);
+            self.toast(t, "This message isn't downloaded yet", None);
+            return;
+        }
         if let Some(i) = self.idx(id) {
             let m = &self.msgs[i];
             self.compose = Compose {
@@ -711,14 +769,19 @@ impl App {
 
     fn open_message(&mut self, id: usize) {
         self.show_source = false;
+        // Every mail opens on the text view, whatever the last one was showing.
+        self.original_view = false;
         // A download that failed gets another chance.
         self.sources.retain(|_, e| e.is_none());
         self.selected = Some(id);
         self.open = Some(id);
         self.thread_view = false;
         self.sender_open = None;
-        let thread = self.thread(id);
-        self.set_unread(&thread, false);
+        // A search result is marked read once it has been downloaded (source_arrived).
+        if self.idx(id).map_or(false, |i| !self.msgs[i].headers_only()) {
+            let thread = self.thread(id);
+            self.set_unread(&thread, false);
+        }
     }
 
     fn undo(&mut self, action: UndoAction) {
@@ -734,7 +797,9 @@ impl App {
                 }
                 for (_, m) in snaps {
                     if let Some(i) = self.idx(m.id) {
-                        self.selected = Some(m.id);
+                        if m.found.is_none() {
+                            self.selected = Some(m.id);
+                        }
                         self.msgs[i] = m;
                     }
                 }
@@ -752,6 +817,12 @@ impl App {
     }
 
     fn open_snooze(&mut self, id: usize, now: DateTime<Local>) {
+        // Snoozing hides a mail in the mailbox on this Mac, and a search result isn't in it.
+        if self.idx(id).map_or(false, |i| self.msgs[i].found.is_some()) {
+            let t = self.ectx.input(|i| i.time);
+            self.toast(t, "A mail found on the server can't be snoozed", None);
+            return;
+        }
         let d = now + Duration::days(1);
         self.snooze = Some(SnoozeDialog { msg: id, date: d.format("%Y-%m-%d").to_string(), time: "09:00".into(), error: None });
     }
@@ -961,6 +1032,14 @@ fn hline(ui: &mut Ui, color: Color32) {
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.web_want = None;
+        self.draw(ctx);
+        self.web_sync(ctx, frame);
+    }
+}
+
+impl App {
+    /// Everything of a frame but the native HTML view, which needs the window itself.
+    fn draw(&mut self, ctx: &egui::Context) {
         let now = Local::now();
         let t = ctx.input(|i| i.time);
         // Asking macOS is what registers the app in System Settings. It has to happen once
@@ -971,9 +1050,11 @@ impl eframe::App for App {
                 notify::request();
             }
         }
+        self.drop_found();
         self.refresh_caches();
         self.tick(now, t);
         self.handle_sync_events(ctx, t);
+        self.handle_search_events();
         self.flush_moves(t);
         while let Ok(a) = self.menu_rx.try_recv() {
             self.menu_action(a, ctx, t);
@@ -998,6 +1079,7 @@ impl eframe::App for App {
             self.sync_started = true;
             self.sync_all(ctx, t);
         }
+        self.background = self.cfg.appearance.background(ctx.input(|i| i.raw.system_theme));
         self.apply_style(ctx);
 
         if let Some(path) = self.shot_path.clone() {
@@ -1031,19 +1113,31 @@ impl eframe::App for App {
         }
 
         // Check aids: --menu opens the mailbox menu, --open-first opens the first Today row,
-        // --original starts in the Original view.
+        // --original starts in the Original view, --about and --appearance pick the Settings page.
         if self.frame == 1 && std::env::args().any(|a| a == "--menu") {
             self.menu_open = true;
         }
         if self.frame == 1 && std::env::args().any(|a| a == "--about") {
             self.settings_page = SettingsPage::License;
         }
+        if self.frame == 1 && std::env::args().any(|a| a == "--appearance") {
+            self.settings_page = SettingsPage::Appearance;
+        }
         if self.frame == 1 && std::env::args().any(|a| a == "--add-account") {
             self.add_form = Some(AddForm { port: "993".into(), host: "mail.infomaniak.com".into(), smtp_host: "mail.infomaniak.com".into(), smtp_port: "465".into(), host_touched: true, ..Default::default() });
         }
-        if self.frame <= 1 && self.open.is_none() && std::env::args().any(|a| a == "--open-first") {
+        if self.frame == 1 {
+            self.find_checks(ctx);
+        }
+        if self.frame <= 1 && self.open.is_none() && self.results.is_none() && std::env::args().any(|a| a == "--open-first") {
             if let Some(&(id, _)) = self.rows(now).0.first() {
                 self.open_message(id);
+                // --eml <file>: that message's source, to check both views on a real layout.
+                let args: Vec<String> = std::env::args().collect();
+                let eml = args.iter().position(|a| a == "--eml").and_then(|p| args.get(p + 1));
+                if let (true, Some(raw), Some(i)) = (self.shot_path.is_some(), eml.and_then(|p| std::fs::read(p).ok()), self.idx(id)) {
+                    self.msgs[i].raw = Some(std::sync::Arc::new(raw));
+                }
             }
             self.original_view = std::env::args().any(|a| a == "--original");
             if std::env::args().any(|a| a == "--reply") {
@@ -1055,7 +1149,7 @@ impl eframe::App for App {
         }
         self.handle_keys(ctx, t, now);
         // Sync, menu and keyboard changes above may have moved mail: lists are worked out afresh below.
-        self.list_cache.borrow_mut().clear();
+        self.forget_lists();
         let pal = self.pal();
         if self.preview_settings {
             // --settings-preview: draw the Settings window's content in the main window (for checks).
@@ -1065,23 +1159,25 @@ impl eframe::App for App {
         }
         egui::CentralPanel::default().frame(egui::Frame::none().fill(pal.bg)).show(ctx, |ui| {
             if self.compose.open {
+                // The field isn't on this screen: it must not stay open unseen.
+                self.find.open = false;
                 self.compose_screen(ui, t);
                 return;
             }
-            self.top_bar(ui);
+            self.top_bar(ui, t);
             if self.sender_open.is_some() {
                 self.sender_page(ui, now, t);
             } else if self.open.is_some() {
                 self.reader(ui, now, t);
+            } else if self.results.is_some() {
+                self.results_page(ui);
             } else {
                 self.home(ui, now, t);
             }
         });
         self.snooze_window(ctx, now, t);
-        self.palette(ctx, t);
         self.settings_window(ctx, now, t);
         self.toast_area(ctx, t);
-        self.web_sync(ctx, frame);
         // A click or key may have changed mail while drawing: draw once more so it shows at once.
         if ctx.input(|i| !i.events.is_empty()) {
             ctx.request_repaint();
@@ -1093,6 +1189,9 @@ impl eframe::App for App {
 impl App {
     fn apply_style(&self, ctx: &egui::Context) {
         let pal = self.pal();
+        // egui keeps one style per theme and picks by the system's: pin it to ours, or the style
+        // below lands on one and a window (Settings) draws with the other.
+        ctx.set_theme(if self.background.dark() { egui::Theme::Dark } else { egui::Theme::Light });
         let mut v = if self.background.dark() { egui::Visuals::dark() } else { egui::Visuals::light() };
         v.panel_fill = pal.bg;
         v.window_fill = pal.card;
@@ -1148,9 +1247,10 @@ impl App {
         let (cmd, k, n, comma, bracket) = ctx.input(|i| {
             (i.modifiers.command, i.key_pressed(Key::K), i.key_pressed(Key::N), i.key_pressed(Key::Comma), i.key_pressed(Key::OpenBracket))
         });
+        // Open at the start of the frame: whatever key closes it must do nothing else.
+        let finding = self.find.open;
         if cmd && k {
-            self.palette_open = !self.palette_open;
-            self.palette_query.clear();
+            self.toggle_find(t);
         }
         if cmd && n {
             self.new_compose();
@@ -1159,7 +1259,7 @@ impl App {
             self.settings_open = true;
         }
         if cmd && bracket {
-            self.open = None;
+            self.go_back();
         }
         // Alt+Cmd 1-3: All Inboxes, Sent, Starred. Cmd 1-9: one account's inbox.
         let nums = [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8, Key::Num9];
@@ -1181,7 +1281,9 @@ impl App {
         }
         // Reply: double press ⌥ (shown on the original's Reply button).
         let alt = ctx.input(|i| i.modifiers.alt && !i.modifiers.command && !i.modifiers.shift);
-        if alt && !self.alt_was_down {
+        // Not while writing: ⌥ also moves by word, and a new reply would replace the draft.
+        let writing = ctx.wants_keyboard_input() || finding || self.find.open || self.compose.open;
+        if alt && !self.alt_was_down && !writing {
             if t - self.last_alt_press < DOUBLE_PRESS_SECONDS {
                 if let Some(id) = self.open {
                     self.open_reply(id);
@@ -1193,22 +1295,25 @@ impl App {
         }
         self.alt_was_down = alt;
 
-        if ctx.wants_keyboard_input() || self.palette_open || self.snooze.is_some() || cmd || self.compose.open {
+        if ctx.wants_keyboard_input() || finding || self.find.open || self.snooze.is_some() || cmd || self.compose.open {
             return;
         }
         let pressed = |key| ctx.input(|i| i.key_pressed(key));
         if pressed(Key::Escape) {
-            self.open = None;
+            self.go_back();
         }
         if pressed(Key::C) {
             self.new_compose();
         }
-        let (rows, read) = self.rows(now);
+        if self.results.is_some() && self.sender_open.is_none() {
+            self.result_keys(ctx);
+        }
+        let (rows, read) = if self.results.is_some() { (vec![], vec![]) } else { self.rows(now) };
         let mut order: Vec<usize> = rows.iter().map(|r| r.0).collect();
         if self.show_read_today {
             order.extend(read);
         }
-        let cur = self.open.or(self.selected);
+        let cur = self.current();
         let pos = cur.and_then(|s| order.iter().position(|&x| x == s));
         let mut moved = None;
         if pressed(Key::J) || pressed(Key::ArrowDown) {
@@ -1224,7 +1329,7 @@ impl App {
                 self.selected = Some(m);
             }
         }
-        if self.open.is_none() && (pressed(Key::Enter) || pressed(Key::O)) {
+        if self.open.is_none() && self.results.is_none() && (pressed(Key::Enter) || pressed(Key::O)) {
             if let Some(s) = self.selected {
                 self.open_message(s);
             }
@@ -1239,11 +1344,20 @@ impl App {
             if pressed(Key::E) {
                 self.move_to(id, Folder::Archive, t);
             }
-            if pressed(Key::S) {
-                self.open_snooze(id, now);
-            }
             if pressed(Key::R) {
                 self.open_reply(id);
+            }
+        }
+        // A and S act on the mail being read, never on a row of the list, nor on a mail hidden
+        // behind its sender's page. Both close it, so a second press does nothing.
+        let reading = if self.sender_open.is_none() { self.open } else { None };
+        if let Some((id, folder)) = reading.and_then(|id| self.idx(id).map(|i| (id, self.msgs[i].folder))) {
+            if pressed(Key::A) {
+                if !matches!(folder, Folder::Archive | Folder::Trash | Folder::Spam | Folder::Sent) {
+                    self.move_to(id, Folder::Archive, t);
+                }
+            } else if pressed(Key::S) && folder != Folder::Spam && folder != Folder::Sent {
+                self.mark_spam(id, t);
             }
         }
         let bang = ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Text(t) if t == "!")));
@@ -1257,6 +1371,7 @@ impl App {
         let tabs = [View::Today, View::Bucket(Bucket::Primary), View::Bucket(Bucket::Orders), View::Bucket(Bucket::Other), View::Starred];
         for (k, v) in [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5].iter().zip(tabs) {
             if pressed(*k) {
+                self.close_results();
                 self.view = v;
                 self.open = None;
             }
@@ -1264,7 +1379,7 @@ impl App {
     }
 
     /// The strip at the very top: "…" quick actions and the "Search or ask" field.
-    fn top_bar(&mut self, ui: &mut Ui) {
+    fn top_bar(&mut self, ui: &mut Ui, t: f64) {
         let pal = self.pal();
         let full = ui.max_rect();
         let strip = Rect::from_min_size(full.min, vec2(full.width(), 44.0));
@@ -1278,16 +1393,8 @@ impl App {
         if icon_button(&mut child, pal, Icon::Dots, 26.0, true).on_hover_text("Quick actions and settings").clicked() {
             self.settings_open = true;
         }
-        let r = shape_button(&mut child, vec2(196.0, 26.0), pal.card, pal.card, |p, r| {
-            icons::draw(p, Rect::from_center_size(r.left_center() + vec2(16.0, 0.0), Vec2::splat(12.0)), Icon::Sparkle, pal.muted);
-            p.text(r.left_center() + vec2(30.0, 0.0), Align2::LEFT_CENTER, "Search or ask", FontId::proportional(12.5), pal.muted);
-            let k = Rect::from_center_size(r.right_center() - vec2(22.0, 0.0), vec2(26.0, 16.0));
-            p.rect_filled(k, 4.0, pal.chip_bg);
-            p.text(k.center(), Align2::CENTER_CENTER, "⌘K", FontId::proportional(10.0), pal.muted);
-        });
-        if r.clicked() {
-            self.palette_open = true;
-        }
+        let at = child.cursor().left_top();
+        self.find_field(ui, Rect::from_min_size(pos2(at.x, strip.top() + 10.0), vec2(finder::IDLE_W, 26.0)), t);
         ui.add_space(44.0);
     }
 
@@ -1431,7 +1538,7 @@ impl App {
     fn menu_action(&mut self, a: menubar::MenuAction, ctx: &egui::Context, t: f64) {
         use menubar::MenuAction as M;
         let now = Local::now();
-        let cur = self.open.or(self.selected);
+        let cur = self.current();
         match a {
             M::Settings => self.settings_open = true,
             M::NewMessage => self.new_compose(),
@@ -1445,10 +1552,7 @@ impl App {
             M::AllInboxes => self.go_inbox(None),
             M::Sent => self.go_view(View::Sent),
             M::Starred => self.go_view(View::Starred),
-            M::Search => {
-                self.palette_open = !self.palette_open;
-                self.palette_query.clear();
-            }
+            M::Search => self.toggle_find(t),
             M::CompactLayout => self.compact = !self.compact,
             M::CheckMail => {
                 if self.real_mode() {
@@ -1460,7 +1564,7 @@ impl App {
             M::Reply | M::ReplyAll | M::Forward => {
                 if let Some(id) = cur {
                     self.open_reply(id);
-                    if a != M::Reply {
+                    if a != M::Reply && self.compose.open {
                         if let Some(i) = self.idx(id) {
                             let m = self.msgs[i].clone();
                             self.set_mode(if a == M::ReplyAll { ReplyMode::ReplyAll } else { ReplyMode::Forward }, &m);
@@ -1501,58 +1605,60 @@ impl App {
         if !self.real_mode() {
             return;
         }
-        let mut groups: HashMap<usize, Vec<u32>> = HashMap::new();
-        for id in ids {
-            if let Some(i) = self.idx(*id) {
-                let m = &self.msgs[i];
-                if let (Some(u), None) = (m.uid, &m.server_box) {
-                    groups.entry(m.account).or_default().push(u);
-                }
+        for (ai, mailbox, uids, expect) in self.by_folder(ids) {
+            self.send_change(ai, mailbox, uids, expect, change);
+        }
+    }
+
+    /// These messages grouped for the server: (account, folder, ids there, what they must look
+    /// like). Those the server has no settled place for are left out.
+    fn by_folder(&self, ids: &[usize]) -> Vec<(usize, String, Vec<u32>, Vec<sync::Expect>)> {
+        let mut groups: HashMap<(usize, &str, bool), (Vec<u32>, Vec<sync::Expect>)> = HashMap::new();
+        for m in ids.iter().filter_map(|id| self.idx(*id)).map(|i| &self.msgs[i]) {
+            let Some((mailbox, uid)) = m.server_place() else { continue };
+            let g = groups.entry((m.account, mailbox, m.found.is_some())).or_default();
+            g.0.push(uid);
+            if m.found.is_some() {
+                g.1.push(sync::Expect { uid, from_addr: m.from_addr.clone(), subject: m.subject.clone(), received: m.received });
             }
         }
-        for (ai, uids) in groups {
-            let Some(acc) = self.cfg.accounts.get(ai).cloned() else { continue };
-            let Ok(pw) = sync::load_password(&acc.email) else { continue };
-            for u in &uids {
-                self.pending_flags.insert((ai, *u));
+        groups.into_iter().map(|((ai, mailbox, _), (uids, expect))| (ai, mailbox.to_string(), uids, expect)).collect()
+    }
+
+    fn send_change(&mut self, ai: usize, mailbox: String, uids: Vec<u32>, expect: Vec<sync::Expect>, change: sync::Change) {
+        let Some(acc) = self.cfg.accounts.get(ai).cloned() else { return };
+        let Ok(pw) = sync::load_password(&acc.email) else {
+            // What a search found has no later sync to put it right.
+            if !expect.is_empty() {
+                let t = self.ectx.input(|i| i.time);
+                self.change_done(&acc.email, &mailbox, uids, change, Some("the password is missing on this Mac".into()), t);
             }
-            sync::send_change(acc, pw, "INBOX".into(), uids, change, self.sync_tx.clone(), self.ectx.clone());
+            return;
+        };
+        for u in &uids {
+            self.pending_flags.insert((acc.email.clone(), mailbox.clone(), *u));
         }
+        sync::send_change(acc, pw, mailbox, uids, expect, change, self.sync_tx.clone(), self.ectx.clone());
     }
 
     /// Move these messages on the server now (no Undo window).
     fn server_move(&mut self, ids: &[usize], dest: sync::Dest) {
+        let groups = self.by_folder(ids);
         for id in ids {
             if let Some(i) = self.idx(*id) {
-                if self.msgs[i].uid.is_some() && self.msgs[i].server_box.is_none() {
+                if self.msgs[i].server_place().is_some() {
                     self.msgs[i].server_box = Some(format!("→{}", dest.name()));
                 }
             }
         }
-        let mut groups: HashMap<usize, Vec<u32>> = HashMap::new();
-        for id in ids {
-            if let Some(i) = self.idx(*id) {
-                let m = &self.msgs[i];
-                if m.server_box.as_deref() == Some(format!("→{}", dest.name()).as_str()) {
-                    if let Some(u) = m.uid {
-                        groups.entry(m.account).or_default().push(u);
-                    }
-                }
-            }
-        }
-        for (ai, uids) in groups {
-            let Some(acc) = self.cfg.accounts.get(ai).cloned() else { continue };
-            let Ok(pw) = sync::load_password(&acc.email) else { continue };
-            for u in &uids {
-                self.pending_flags.insert((ai, *u));
-            }
-            sync::send_change(acc, pw, "INBOX".into(), uids, sync::Change::Move(dest), self.sync_tx.clone(), self.ectx.clone());
+        for (ai, mailbox, uids, expect) in groups {
+            self.send_change(ai, mailbox, uids, expect, sync::Change::Move(dest));
         }
     }
 
     /// Hold a server move until the Undo toast has gone.
     fn queue_move(&mut self, id: usize, dest: sync::Dest, t: f64) {
-        if self.real_mode() && self.idx(id).map_or(false, |i| self.msgs[i].uid.is_some() && self.msgs[i].server_box.is_none()) {
+        if self.real_mode() && self.idx(id).map_or(false, |i| self.msgs[i].server_place().is_some()) {
             self.pending_moves.retain(|(m, _, _)| *m != id);
             self.pending_moves.push((id, t + 5.5, dest));
         }
@@ -1624,6 +1730,7 @@ impl App {
             raw: raw.map(std::sync::Arc::new),
             server_box: None,
             invite: None,
+            found: None,
         });
     }
 
@@ -1685,6 +1792,7 @@ impl App {
     }
 
     fn go_inbox(&mut self, account: Option<usize>) {
+        self.close_results();
         self.account_filter = account;
         self.view = View::Today;
         self.open = None;
@@ -1692,6 +1800,7 @@ impl App {
     }
 
     fn go_view(&mut self, v: View) {
+        self.close_results();
         self.view = v;
         self.open = None;
         self.selected = None;
@@ -1742,7 +1851,7 @@ impl App {
     fn mailbox_menu(&mut self, ctx: &egui::Context, at: egui::Pos2) {
         let pal = self.pal();
         let mut close = false;
-        let all_unread = self.msgs.iter().filter(|m| m.folder == Folder::Inbox && m.snoozed_until.is_none() && m.unread && !self.blocked.contains(&m.from_addr)).count();
+        let all_unread = self.msgs.iter().filter(|m| m.found.is_none() && m.folder == Folder::Inbox && m.snoozed_until.is_none() && m.unread && !self.blocked.contains(&m.from_addr)).count();
         let inbox_view = matches!(self.view, View::Today | View::Bucket(_));
         let area = egui::Area::new(egui::Id::new("mailbox_menu_area")).order(egui::Order::Foreground).fixed_pos(at).show(ctx, |ui| {
             egui::Frame::none()
@@ -1793,7 +1902,7 @@ impl App {
                     ui.add_space(6.0);
                     for a in 0..self.accounts.len() {
                         let address = self.accounts[a].address.clone();
-                        let unread = self.msgs.iter().any(|m| m.account == a && m.folder == Folder::Inbox && m.snoozed_until.is_none() && m.unread);
+                        let unread = self.msgs.iter().any(|m| m.found.is_none() && m.account == a && m.folder == Folder::Inbox && m.snoozed_until.is_none() && m.unread);
                         let key = if a < 9 { format!("⌘{}", a + 1) } else { String::new() };
                         if self.menu_row(ui, Icon::Mail, &key, &address, None, unread, inbox_view && self.account_filter == Some(a)) {
                             self.go_inbox(Some(a));
@@ -2067,7 +2176,7 @@ impl App {
         let (mut unread, mut starred) = (0usize, 0usize);
         let mut name = addr.clone();
         let (mut first, mut last): (Option<DateTime<Local>>, Option<DateTime<Local>>) = (None, None);
-        for m in self.msgs.iter() {
+        for m in self.msgs.iter().filter(|m| m.found.is_none()) {
             if m.from_addr == addr {
                 if !m.from_name.is_empty() {
                     name = m.from_name.clone();
@@ -2163,22 +2272,30 @@ impl App {
             self.open = None;
             return;
         }
-        let (rows, read) = self.rows(now);
+        let (rows, read) = if self.results.is_some() { (vec![], vec![]) } else { self.rows(now) };
         let mut order: Vec<usize> = rows.iter().map(|r| r.0).collect();
         order.extend(read);
         let pos = order.iter().position(|&x| x == id);
         let mut go: Option<usize> = None;
+        let mut step = 0;
         top.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             egui::Frame::none().fill(pal.card).rounding(15.0).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
                 if icon_button(ui, pal, Icon::ChevronDown, 30.0, false).on_hover_text("Next message").clicked() {
                     go = pos.and_then(|p| order.get(p + 1)).copied();
+                    step = 1;
                 }
                 if icon_button(ui, pal, Icon::ChevronUp, 30.0, false).on_hover_text("Previous message").clicked() {
                     go = pos.and_then(|p| p.checked_sub(1)).and_then(|p| order.get(p)).copied();
+                    step = -1;
                 }
             });
         });
+        // Reading a search result: next and previous follow the results.
+        if step != 0 && self.results.is_some() {
+            self.step_result(step);
+            return;
+        }
         if let Some(n) = go {
             self.open_message(n);
             return;
@@ -2223,25 +2340,28 @@ impl App {
         let m = self.msgs[i].clone();
         egui::Frame::none().fill(pal.card).rounding(20.0).shadow(soft_shadow()).inner_margin(egui::Margin::symmetric(4.0, 3.0)).show(&mut bar, |ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
-            if m.folder == Folder::Archive {
+            // What a search found has fewer actions: some mean nothing on mail that isn't in
+            // the mailbox here, or can't be done on the server without a doubt.
+            if m.found.is_some() && m.folder != Folder::Inbox {
+            } else if m.folder == Folder::Archive {
                 if icon_button(ui, pal, Icon::Inbox, 34.0, false).on_hover_text("Move to Inbox").clicked() {
                     self.move_to(id, Folder::Inbox, t);
                 }
-            } else if icon_button(ui, pal, Icon::Archive, 34.0, false).on_hover_text("Archive (E)").clicked() {
+            } else if icon_button(ui, pal, Icon::Archive, 34.0, false).on_hover_text("Archive (A)").clicked() {
                 self.move_to(id, Folder::Archive, t);
             }
             let star = if m.starred { Icon::StarFilled } else { Icon::Star };
             if icon_button(ui, pal, star, 34.0, false).on_hover_text("Star").clicked() {
                 self.toggle_star(id);
             }
-            if m.folder == Folder::Inbox && icon_button(ui, pal, Icon::Clock, 34.0, false).on_hover_text("Snooze (S)").clicked() {
+            if m.found.is_none() && m.folder == Folder::Inbox && icon_button(ui, pal, Icon::Clock, 34.0, false).on_hover_text("Snooze").clicked() {
                 self.open_snooze(id, now);
             }
             if m.folder == Folder::Spam {
                 if icon_button(ui, pal, Icon::Inbox, 34.0, false).on_hover_text("Not spam (!)").clicked() {
                     self.not_spam(id, t);
                 }
-            } else if m.folder != Folder::Sent && icon_button(ui, pal, Icon::Spam, 34.0, false).on_hover_text("Mark as spam (!)").clicked() {
+            } else if m.folder != Folder::Sent && icon_button(ui, pal, Icon::Spam, 34.0, false).on_hover_text("Mark as spam (S)").clicked() {
                 self.mark_spam(id, t);
             }
         });
@@ -2275,6 +2395,9 @@ impl App {
             if m.folder != Folder::Sent && ui.button("Block in MailChat…").clicked() {
                 self.block(m.from_addr.clone(), t);
             }
+            if m.found.is_some() {
+                return;
+            }
             ui.separator();
             ui.label(RichText::new("This category is wrong").size(12.0).color(pal.muted));
             for b in Bucket::ALL {
@@ -2300,50 +2423,31 @@ impl App {
         }
     }
 
-    /// A message's text with its links clickable.
-    fn body_text(&self, ui: &mut Ui, body: &str, size: f32, line_height: f32) {
+    /// The text view of a message: its designed version read as text, with its titles, lists and
+    /// links, or failing that its plain text. Worked out once, and again when its source arrives.
+    fn body_text(&self, ui: &mut Ui, m: &Msg, size: f32, line_height: f32) {
         let pal = self.pal();
-        let lines = mail::lines(body);
-        for para in lines.split(|l| l.is_empty()).filter(|p| !p.is_empty()) {
-            let mut job = LayoutJob::default();
-            job.wrap.max_width = ui.available_width();
-            // One entry per section of the job: what a glyph leads to.
-            let mut links: Vec<Option<&str>> = Vec::new();
-            for (i, line) in para.iter().enumerate() {
-                let mut add = |text: &str, url: Option<&'_ str>| {
-                    let color = if url.is_some() { pal.link } else { pal.ink };
-                    let underline = if url.is_some() { Stroke::new(1.0, color) } else { Stroke::NONE };
-                    job.append(text, 0.0, TextFormat { font_id: FontId::proportional(size), color, line_height: Some(line_height), underline, ..Default::default() });
-                };
-                if i > 0 {
-                    add("\n", None);
-                    links.push(None);
-                }
-                for s in line {
-                    add(&s.text, s.url.as_deref());
-                    links.push(s.url.as_deref());
-                }
+        let had = m.raw.is_some();
+        let known = self.texts.borrow().get(&m.id).filter(|(h, _)| *h == had).map(|(_, t)| t.clone());
+        let text = known.unwrap_or_else(|| {
+            let designed = m.raw.as_ref().and_then(|r| mail_parser::MessageParser::default().parse(r.as_slice()).as_ref().and_then(rich::markdown));
+            let text = std::rc::Rc::new(rich::Text::new(&designed.unwrap_or_else(|| rich::markdown_from_text(&m.body))));
+            let mut texts = self.texts.borrow_mut();
+            // Only what is on screen is worth keeping.
+            if texts.len() >= 64 {
+                texts.clear();
             }
-            let (pos, galley, resp) = egui::Label::new(job).wrap().selectable(true).layout_in_ui(ui);
-            if ui.is_rect_visible(resp.rect) {
-                egui::text_selection::LabelSelectionState::label_text_selection(ui, &resp, pos, galley.clone(), pal.ink, Stroke::NONE);
-            }
-            let under = resp.hover_pos().and_then(|p| {
-                let p = p - pos.to_vec2();
-                let row = galley.rows.iter().find(|r| r.rect.contains(p))?;
-                let g = row.glyphs.iter().find(|g| p.x >= g.pos.x && p.x < g.max_x())?;
-                links.get(g.section_index as usize).copied().flatten()
-            });
-            if let Some(url) = under {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                if resp.clicked() {
-                    webview::open_link(url);
-                }
-                // The label hides the address, so say where it goes.
-                resp.on_hover_text_at_pointer(url.chars().take(120).collect::<String>());
-            }
-            ui.add_space(8.0);
-        }
+            texts.insert(m.id, (had, text.clone()));
+            text
+        });
+        rich::show(ui, &text, &rich::Theme { ink: pal.ink, link: pal.link, muted: pal.muted, faint: pal.faint, size, line_height });
+    }
+
+    /// Accounts changed: message ids may start over, and nothing kept by id may outlive that.
+    fn forget_views(&mut self) {
+        self.texts.borrow_mut().clear();
+        self.page = None;
+        self.sources.clear();
     }
 
     /// Ask the server for a message's source when only its text came back from the cache.
@@ -2353,6 +2457,10 @@ impl App {
         }
         let Some(i) = self.idx(id) else { return };
         let m = &self.msgs[i];
+        if m.found.is_some() {
+            self.download_found(id);
+            return;
+        }
         let (None, Some(uid)) = (&m.raw, m.uid) else { return };
         let mailbox = m.server_box.clone().unwrap_or("INBOX".into());
         // On its way to another folder: it has no settled place to be read from.
@@ -2374,12 +2482,22 @@ impl App {
     fn source_arrived(&mut self, id: usize, result: Result<sync::Fetched, String>) {
         let Some(i) = self.idx(id) else { return };
         let m = &mut self.msgs[i];
+        let found = m.found.is_some();
         match result {
             // The server may have renumbered its folder: make sure it is the same message.
             Ok(f) if m.uid == Some(f.uid) && m.from_addr == f.from_addr && m.subject == f.subject => {
                 m.raw = Some(f.raw);
                 m.body = f.body;
+                if found {
+                    m.to = f.to;
+                    m.bulk = f.bulk;
+                    m.invite = f.invite;
+                }
                 self.sources.remove(&id);
+                // Now it is certain which message this is.
+                if found && self.open == Some(id) {
+                    self.set_unread(&[id], false);
+                }
             }
             Ok(_) => {
                 self.sources.insert(id, Some("the server returned a different message".into()));
@@ -2443,7 +2561,7 @@ impl App {
     /// everything egui draws, so it also goes while a menu or a dialog is open.
     #[cfg(target_os = "macos")]
     fn web_sync(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
-        let covered = self.menu_open || self.palette_open || self.snooze.is_some() || ctx.memory(|m| m.any_popup_open());
+        let covered = self.menu_open || self.find.open || self.snooze.is_some() || ctx.memory(|m| m.any_popup_open());
         match self.web_want.take().filter(|_| !covered && self.shot_path.is_none()) {
             Some((id, rect, page)) => {
                 let z = ctx.zoom_factor();
@@ -2624,6 +2742,8 @@ impl App {
                 };
                 if m.folder == Folder::Spam {
                     chip(ui, "Spam", Color32::from_rgb(0xFB, 0xE4, 0xE1), Color32::from_rgb(0xC8, 0x3A, 0x2E));
+                } else if let Some(f) = &m.found {
+                    chip(ui, &finder::place_name(&f.mailbox, f.kind), pal.chip_bg, pal.chip_ink);
                 } else {
                     let (bg, ink) = if m.bucket == Bucket::Primary { (pal.rust_bg, pal.rust) } else { (pal.chip_bg, pal.chip_ink) };
                     chip(ui, m.bucket.name(), bg, ink);
@@ -2655,7 +2775,8 @@ impl App {
                     if m.attention == Some("Payment failed") || m.folder == Folder::Spam {
                         ui.label(RichText::new("⚠").size(12.0).color(Color32::from_rgb(0xC8, 0x3A, 0x2E)));
                     }
-                    ui.label(RichText::new(fmt_when(m.received)).size(12.5).color(pal.muted));
+                    let when = if m.found.is_some() { finder::fmt_dated(m.received) } else { fmt_when(m.received) };
+                    ui.label(RichText::new(when).size(12.5).color(pal.muted));
                 });
                 ui.label(RichText::new(format!("{to}, {}", m.from_addr)).size(12.5).color(pal.muted));
             });
@@ -2674,17 +2795,19 @@ impl App {
         let m = self.msgs[self.idx(id).unwrap()].clone();
         egui::Frame::none().fill(pal.card).rounding(18.0).shadow(soft_shadow()).inner_margin(egui::Margin { left: 18.0, right: 22.0, top: 16.0, bottom: 24.0 }).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            self.card_header(ui, &m, show_toggle);
+            self.card_header(ui, &m, show_toggle && !m.headers_only());
             ui.add_space(10.0);
             ui.horizontal_top(|ui| {
                 ui.add_space(48.0);
                 let bw = ui.available_width();
                 ui.allocate_ui_with_layout(vec2(bw, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
                     ui.set_max_width(bw);
-                    if self.original_view {
+                    if m.headers_only() {
+                        self.downloading(ui, id);
+                    } else if self.original_view {
                         self.original_body(ui, &m);
                     } else {
-                        self.body_text(ui, &m.body, 15.5, 24.0);
+                        self.body_text(ui, &m, 15.5, 24.0);
                     }
                 });
             });
@@ -2848,7 +2971,7 @@ impl App {
                 let inner = ui.allocate_ui_with_layout(vec2(bubble_w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
                     egui::Frame::none().fill(pal.card).rounding(18.0).shadow(soft_shadow()).inner_margin(egui::Margin::symmetric(18.0, 14.0)).show(ui, |ui| {
                         ui.set_max_width(bubble_w - 36.0);
-                        self.body_text(ui, &m.body, 14.0, 21.0);
+                        self.body_text(ui, &m, 14.0, 21.0);
                     })
                 });
                 let b = inner.inner.response.rect;
@@ -3488,7 +3611,7 @@ impl App {
                 e.0 = name.to_string();
             }
         };
-        for m in &self.msgs {
+        for m in self.msgs.iter().filter(|m| m.found.is_none()) {
             if m.folder == Folder::Spam {
                 continue;
             }
@@ -3538,7 +3661,7 @@ impl App {
     fn known_contacts(&self) -> Vec<(String, String)> {
         let own: Vec<String> = self.accounts.iter().map(|a| a.address.to_lowercase()).collect();
         let mut v: Vec<(String, String)> = Vec::new();
-        for m in &self.msgs {
+        for m in self.msgs.iter().filter(|m| m.found.is_none()) {
             if m.folder == Folder::Spam || m.from_addr.is_empty() || own.contains(&m.from_addr) || v.iter().any(|(_, a)| a == &m.from_addr) {
                 continue;
             }
@@ -3610,88 +3733,6 @@ impl App {
         }
     }
 
-    fn palette(&mut self, ctx: &egui::Context, t: f64) {
-        if !self.palette_open {
-            return;
-        }
-        if ctx.input(|i| i.key_pressed(Key::Escape)) {
-            self.palette_open = false;
-            return;
-        }
-        let pal = self.pal();
-        let mut action: Option<Box<dyn FnOnce(&mut App)>> = None;
-        egui::Window::new("Search or ask")
-            .title_bar(false)
-            .anchor(Align2::CENTER_TOP, [0.0, 80.0])
-            .fixed_size([560.0, 420.0])
-            .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    let (r, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
-                    icons::draw(ui.painter(), r, Icon::Sparkle, pal.muted);
-                    let te = ui.add(egui::TextEdit::singleline(&mut self.palette_query).frame(false).desired_width(f32::INFINITY).hint_text("Search and commands").font(FontId::proportional(17.0)));
-                    te.request_focus();
-                });
-                let q = self.palette_query.to_lowercase();
-                ui.add_space(6.0);
-                hline(ui, pal.faint);
-                egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
-                    let commands: Vec<(&str, Box<dyn Fn(&mut App)>)> = vec![
-                        ("Compose", Box::new(|a: &mut App| a.new_compose())),
-                        ("Reply to current message", Box::new(|a: &mut App| if let Some(s) = a.open.or(a.selected) { a.open_reply(s) })),
-                        ("Archive current message", Box::new(move |a: &mut App| if let Some(s) = a.open.or(a.selected) { a.move_to(s, Folder::Archive, t) })),
-                        ("Reclassify All Mail", Box::new(move |a: &mut App| a.reclassify_all(t))),
-                        ("Settings", Box::new(|a: &mut App| a.settings_open = true)),
-                    ];
-                    ui.label(RichText::new("Commands").size(11.5).color(pal.muted));
-                    for (name, f) in commands {
-                        if (q.is_empty() || name.to_lowercase().contains(&q)) && ui.selectable_label(false, name).clicked() {
-                            action = Some(Box::new(move |a: &mut App| f(a)));
-                        }
-                    }
-                    if !q.is_empty() {
-                        ui.add_space(6.0);
-                        let hits: Vec<&Msg> = self
-                            .msgs
-                            .iter()
-                            .filter(|m| self.visible(m))
-                            .filter(|m| {
-                                m.subject.to_lowercase().contains(&q) || m.from_name.to_lowercase().contains(&q) || m.from_addr.to_lowercase().contains(&q) || m.body.to_lowercase().contains(&q)
-                            })
-                            .collect();
-                        ui.label(RichText::new(format!("Mail · {}", hits.len())).size(11.5).color(pal.muted));
-                        if hits.is_empty() {
-                            ui.label(RichText::new("No matching results").color(pal.muted));
-                        }
-                        for m in hits.iter().take(PALETTE_CAP) {
-                            let id = m.id;
-                            let view = match m.folder {
-                                Folder::Inbox if m.snoozed_until.is_some() => View::Snoozed,
-                                Folder::Inbox => View::Bucket(m.bucket),
-                                Folder::Sent => View::Sent,
-                                Folder::Archive => View::Archive,
-                                Folder::Spam => View::Spam,
-                                Folder::Trash => View::Trash,
-                            };
-                            if ui.selectable_label(false, format!("{}  —  {}", m.from_name, m.subject)).clicked() {
-                                action = Some(Box::new(move |a: &mut App| {
-                                    a.view = view;
-                                    a.account_filter = None;
-                                    a.open_message(id);
-                                }));
-                            }
-                        }
-                        if hits.len() > PALETTE_CAP {
-                            ui.label("Showing first 100 · continue in list");
-                        }
-                    }
-                });
-            });
-        if let Some(f) = action {
-            self.palette_open = false;
-            f(self);
-        }
-    }
-
     fn toast_area(&mut self, ctx: &egui::Context, t: f64) {
         let Some(toast) = &self.toast else { return };
         let mut do_undo = None;
@@ -3740,6 +3781,10 @@ fn main() -> eframe::Result<()> {
     let mut options = eframe::NativeOptions::default();
     if shot.is_some() {
         viewport = viewport.with_active(false);
+        // --small: the check at the smallest window size.
+        if args.iter().any(|a| a == "--small") {
+            viewport = viewport.with_inner_size([980.0, 600.0]);
+        }
         #[cfg(target_os = "windows")]
         {
             viewport = viewport.with_window_level(egui::WindowLevel::AlwaysOnBottom);
@@ -3754,5 +3799,5 @@ fn main() -> eframe::Result<()> {
         options.run_and_return = true;
     }
     options.viewport = viewport;
-    eframe::run_native("mailchat", options, Box::new(move |cc| Ok(Box::new(App::new(cc, shot)))))
+    eframe::run_native("mailchat", options, Box::new(move |cc| Ok(Box::new(App::new(&cc.egui_ctx, shot)))))
 }

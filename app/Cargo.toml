@@ -1,6 +1,6 @@
 [package]
 name = "mailchat"
-version = "0.10.0"
+version = "0.11.0"
 edition = "2021"
 
 [[bin]]
@@ -28,6 +28,7 @@ block2 = "0.6"
 ureq = "2"
 lettre = { version = "0.11", default-features = false, features = ["smtp-transport", "builder", "hostname", "native-tls"] }
 base64 = "0.22"
+htmd = "0.7"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 muda = "0.15"

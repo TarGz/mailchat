@@ -1,6 +1,6 @@
 // Settings window (its own window, like the original): Accounts, Sync, Memory, Blocked Senders, License, Appearance.
 use super::*;
-use crate::sync::{self, Fetched, ImapAccount, SyncEvent};
+use crate::sync::{self, Fetched, ImapAccount, Mode, SyncEvent};
 use std::collections::HashSet;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -81,6 +81,36 @@ fn card(pal: Pal, ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
     });
 }
 
+// ---- which messages a sync and the cache deal with: never the ones a search found ----
+
+/// The ids an account's sync doesn't have to download: (Inbox, Sent).
+pub(super) fn known_ids(msgs: &[Msg], ai: usize) -> (HashSet<u32>, HashSet<u32>) {
+    let mine = || msgs.iter().filter(|m| m.account == ai && m.found.is_none());
+    let inbox = mine().filter(|m| m.server_box.as_deref().map_or(true, |b| b.starts_with('→'))).filter_map(|m| m.uid).collect();
+    let sent = mine().filter(|m| m.folder == Folder::Sent && m.server_box.is_some()).filter_map(|m| m.uid).collect();
+    (inbox, sent)
+}
+
+/// Where the message the server's Inbox calls `uid` is in the list.
+pub(super) fn in_inbox(msgs: &[Msg], ai: usize, uid: u32) -> Option<usize> {
+    msgs.iter().position(|m| m.found.is_none() && m.account == ai && m.uid == Some(uid) && m.server_box.is_none())
+}
+
+/// Messages the server's Inbox no longer has, though it should: they were moved elsewhere.
+pub(super) fn left_inbox(msgs: &[Msg], ai: usize, on_server: &HashSet<u32>, since: DateTime<Local>, pending: impl Fn(u32) -> bool) -> Vec<usize> {
+    msgs.iter()
+        .enumerate()
+        .filter(|(_, m)| m.found.is_none() && m.account == ai && m.server_box.is_none() && m.folder == Folder::Inbox && m.received >= since)
+        .filter(|(_, m)| m.uid.map_or(false, |u| !on_server.contains(&u) && !pending(u)))
+        .map(|(i, _)| i)
+        .collect()
+}
+
+/// The mail of one account worth keeping between launches.
+pub(super) fn cacheable(msgs: &[Msg], ai: usize) -> Vec<&Msg> {
+    msgs.iter().filter(|m| m.found.is_none() && m.account == ai && m.uid.is_some()).collect()
+}
+
 impl App {
     // ---------------- sync plumbing ----------------
     pub(super) fn real_mode(&self) -> bool {
@@ -133,6 +163,8 @@ impl App {
         if old == fresh {
             return;
         }
+        self.close_results();
+        self.forget_views();
         if old.is_empty() {
             self.msgs.clear();
         } else {
@@ -171,8 +203,7 @@ impl App {
         match sync::load_password(&acc.email) {
             Ok(pw) => {
                 self.acct_status.insert(acc.email.clone(), AcctStatus::Syncing);
-                let known_inbox = self.msgs.iter().filter(|m| m.account == ai && m.server_box.is_none() || m.account == ai && m.server_box.as_deref().map_or(false, |b| b.starts_with('→'))).filter_map(|m| m.uid).collect();
-                let known_sent = self.msgs.iter().filter(|m| m.account == ai && m.folder == Folder::Sent && m.server_box.is_some()).filter_map(|m| m.uid).collect();
+                let (known_inbox, known_sent) = known_ids(&self.msgs, ai);
                 sync::start(acc, pw, self.cfg.sync, false, known_inbox, known_sent, self.sync_tx.clone(), ctx.clone());
             }
             Err(sync::PwError::Missing) => {
@@ -220,7 +251,7 @@ impl App {
                     }
                 }
                 SyncEvent::Done { email, result, .. } => self.apply_fetched(&email, result, t),
-                SyncEvent::Changed { email, uids, change, error } => self.change_done(&email, uids, change, error, t),
+                SyncEvent::Changed { email, mailbox, uids, change, error } => self.change_done(&email, &mailbox, uids, change, error, t),
                 SyncEvent::Sent { out_id, result, .. } => self.sent_done(out_id, result, t),
                 SyncEvent::Source { id, result } => self.source_arrived(id, result),
                 SyncEvent::Replied { result, .. } => match result {
@@ -248,7 +279,7 @@ impl App {
         let cap = self.cfg.sync.max_messages as usize;
         let mut by_email: std::collections::HashMap<String, Vec<crate::cache::Cached>> = Default::default();
         for (i, a) in self.cfg.accounts.iter().enumerate() {
-            let mut list: Vec<&Msg> = self.msgs.iter().filter(|m| m.account == i && m.uid.is_some()).collect();
+            let mut list = cacheable(&self.msgs, i);
             // Newest first, then cut: the cache should never outgrow what sync would keep.
             list.sort_by_key(|m| std::cmp::Reverse(m.received));
             list.truncate(cap.max(50) * 2);
@@ -279,6 +310,7 @@ impl App {
             raw: Some(f.raw),
             server_box,
             invite: f.invite,
+            found: None,
         };
         m.bucket = classify(&m, &self.memories);
         self.next_id += 1;
@@ -291,27 +323,23 @@ impl App {
         let Some(ai) = self.cfg.accounts.iter().position(|a| a.email == email) else { return };
         // Read / starred elsewhere (skipped while one of our own changes is on its way).
         for (uid, seen, flagged) in r.inbox_flags {
-            if self.pending_flags.contains(&(ai, uid)) {
+            if self.pending_flags.contains(&(email.to_string(), "INBOX".to_string(), uid)) {
                 continue;
             }
-            if let Some(m) = self.msgs.iter_mut().find(|m| m.account == ai && m.uid == Some(uid) && m.server_box.is_none()) {
-                m.unread = !seen;
-                m.starred = flagged;
+            if let Some(i) = in_inbox(&self.msgs, ai, uid) {
+                self.msgs[i].unread = !seen;
+                self.msgs[i].starred = flagged;
             }
         }
         // Gone from the server's Inbox: archived, moved or deleted on another device.
-        let mut gone = 0;
-        for m in self.msgs.iter_mut() {
-            if m.account == ai && m.server_box.is_none() && m.folder == Folder::Inbox && m.received >= r.since {
-                if let Some(u) = m.uid {
-                    if !r.inbox_uids.contains(&u) && !self.pending_flags.contains(&(ai, u)) {
-                        m.folder = Folder::Archive;
-                        m.snoozed_until = None;
-                        m.uid = None;
-                        gone += 1;
-                    }
-                }
-            }
+        let pending = |u: u32| self.pending_flags.contains(&(email.to_string(), "INBOX".to_string(), u));
+        let left = left_inbox(&self.msgs, ai, &r.inbox_uids, r.since, pending);
+        let gone = left.len();
+        for i in left {
+            let m = &mut self.msgs[i];
+            m.folder = Folder::Archive;
+            m.snoozed_until = None;
+            m.uid = None;
         }
         // New mail. An account's very first sync brings the whole window down at once, so
         // notifying then would mean one banner per message: only announce once we have
@@ -321,7 +349,7 @@ impl App {
         let mut new = 0;
         let mut to_spam = Vec::new();
         for f in r.inbox_new {
-            if self.msgs.iter().any(|m| m.account == ai && m.uid == Some(f.uid) && m.server_box.is_none()) {
+            if in_inbox(&self.msgs, ai, f.uid).is_some() {
                 continue;
             }
             let spam = self.cfg.spam_senders.contains(&f.from_addr);
@@ -336,7 +364,7 @@ impl App {
         }
         if let Some(sent_box) = r.sent_box {
             for f in r.sent_new {
-                if self.msgs.iter().any(|m| m.account == ai && m.uid == Some(f.uid) && m.server_box.as_deref() == Some(sent_box.as_str())) {
+                if self.msgs.iter().any(|m| m.found.is_none() && m.account == ai && m.uid == Some(f.uid) && m.server_box.as_deref() == Some(sent_box.as_str())) {
                     continue;
                 }
                 let m = self.msg_from_fetched(ai, f, Folder::Sent, Some(sent_box.clone()));
@@ -351,7 +379,7 @@ impl App {
             crate::notify::announce(&fresh, self.cfg.notify.sound);
         }
         self.save_cache();
-        let total = self.msgs.iter().filter(|m| m.account == ai && m.uid.is_some()).count();
+        let total = cacheable(&self.msgs, ai).len();
         self.acct_status.insert(email.to_string(), AcctStatus::Ok { at: Local::now(), total, new });
         if new > 0 {
             self.toast(t, format!("Synced {new} new messages"), None);
@@ -361,25 +389,41 @@ impl App {
     }
 
     /// A change sent to the server came back.
-    fn change_done(&mut self, email: &str, uids: Vec<u32>, change: sync::Change, error: Option<String>, t: f64) {
-        let Some(ai) = self.cfg.accounts.iter().position(|a| a.email == email) else { return };
+    pub(super) fn change_done(&mut self, email: &str, mailbox: &str, uids: Vec<u32>, change: sync::Change, error: Option<String>, t: f64) {
         for u in &uids {
-            self.pending_flags.remove(&(ai, *u));
+            self.pending_flags.remove(&(email.to_string(), mailbox.to_string(), *u));
         }
+        let Some(ai) = self.cfg.accounts.iter().position(|a| a.email == email) else { return };
+        // The same id in another folder is another message.
+        let ours = |m: &Msg| {
+            let from = m.found.as_ref().map_or("INBOX", |f| canonical_box(&f.mailbox));
+            m.account == ai && from == mailbox && m.uid.map_or(false, |u| uids.contains(&u))
+        };
         if let sync::Change::Move(dest) = change {
             for m in self.msgs.iter_mut() {
-                let moving = m.account == ai && m.server_box.as_deref().map_or(false, |b| b.starts_with('→')) && m.uid.map_or(false, |u| uids.contains(&u));
-                if !moving {
+                if !ours(m) || !m.server_box.as_deref().map_or(false, |b| b.starts_with('→')) {
                     continue;
                 }
                 if error.is_none() {
                     // Now in another folder on the server, with a new id there: keep it local from here.
                     m.uid = None;
                     m.server_box = Some(dest.name().to_string());
+                } else if let Some(f) = &m.found {
+                    m.server_box = Some(f.mailbox.clone());
+                    m.folder = f.folder();
                 } else {
                     // The server refused: put it back where the server still has it.
                     m.server_box = None;
                     m.folder = Folder::Inbox;
+                }
+            }
+        } else if error.is_some() {
+            // No later sync will put right the state of mail a search found: do it here.
+            for m in self.msgs.iter_mut().filter(|m| m.found.is_some() && ours(m)) {
+                match change {
+                    sync::Change::Seen(on) => m.unread = on,
+                    sync::Change::Flagged(on) => m.starred = !on,
+                    sync::Change::Move(_) => {}
                 }
             }
         }
@@ -429,6 +473,8 @@ impl App {
         }
         let username = if f.username.trim().is_empty() { f.email.clone() } else { f.username.trim().to_string() };
         let acc = ImapAccount { email: f.email.clone(), name: f.name.trim().to_string(), host: f.host.trim().to_string(), port: f.port.trim().parse().unwrap_or(993), username, smtp_host: f.smtp_host.trim().to_string(), smtp_port: f.smtp_port.trim().parse().unwrap_or(465) };
+        self.close_results();
+        self.forget_views();
         if !self.real_mode() {
             // First real account: the sample mail goes away.
             self.msgs.clear();
@@ -448,6 +494,8 @@ impl App {
     }
 
     fn remove_account(&mut self, ai: usize, t: f64) {
+        self.close_results();
+        self.forget_views();
         let acc = self.cfg.accounts.remove(ai);
         sync::delete_password(&acc.email);
         self.acct_status.remove(&acc.email);
@@ -602,7 +650,7 @@ impl App {
             SettingsPage::Memory => self.page_memory(ui, t),
             SettingsPage::Blocked => self.page_blocked(ui, t),
             SettingsPage::License => self.page_license(ui, ctx, now),
-            SettingsPage::Appearance => self.page_appearance(ui),
+            SettingsPage::Appearance => self.page_appearance(ui, t),
         }
     }
 
@@ -1313,26 +1361,63 @@ impl App {
         }
     }
 
-    fn page_appearance(&mut self, ui: &mut Ui) {
+    fn page_appearance(&mut self, ui: &mut Ui, t: f64) {
         let pal = self.pal();
-        self.page_header(ui, Icon::Palette, "Appearance", "Choose the main background. Changes apply immediately.");
+        self.page_header(ui, Icon::Palette, "Appearance", "Choose the mode and its background colors. Changes apply immediately.");
+        let before = self.cfg.appearance;
+        let mut a = before;
         card(pal, ui, |ui| {
-            ui.label(RichText::new("Main Background").size(13.5).color(pal.muted));
-            ui.add_space(6.0);
-            ui.horizontal_wrapped(|ui| {
-                for b in Background::ALL {
-                    let (r, resp) = ui.allocate_exact_size(vec2(96.0, 62.0), Sense::click());
-                    ui.painter().rect_filled(r, 12.0, b.base());
-                    let stroke = if self.background == b { Stroke::new(2.0, pal.blue) } else { Stroke::new(1.0, pal.faint) };
-                    ui.painter().rect_stroke(r, 12.0, stroke);
-                    ui.painter().text(r.center_bottom() - vec2(0.0, 11.0), Align2::CENTER_CENTER, b.name(), FontId::proportional(11.5), if b.dark() { Color32::WHITE } else { Color32::BLACK });
-                    if resp.clicked() {
-                        self.background = b;
+            self.row(ui, Icon::Palette, "Mode", "Follow system switches with this computer.", |ui| {
+                egui::ComboBox::from_id_salt("appearance_mode").width(170.0).selected_text(mode_label(a.mode)).show_ui(ui, |ui| {
+                    for m in [Mode::Light, Mode::Dark, Mode::System] {
+                        ui.selectable_value(&mut a.mode, m, mode_label(m));
                     }
-                }
+                });
             });
+            ui.add_space(8.0);
+            hline(ui, pal.faint);
+            ui.add_space(8.0);
+            swatches(ui, pal, "Light mode color", &Background::LIGHT, &mut a.light);
+            ui.add_space(12.0);
+            swatches(ui, pal, "Dark mode color", &Background::DARK, &mut a.dark);
         });
+        if a != before {
+            self.cfg.appearance = a;
+            if self.real_mode() {
+                if let Err(e) = self.save_cfg() {
+                    self.toast(t, format!("Settings couldn't be saved: {e}"), None);
+                }
+            }
+            // The new colours are worked out at the start of a frame: ask for one now.
+            ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
+        }
     }
+}
+
+fn mode_label(m: Mode) -> &'static str {
+    match m {
+        Mode::Light => "Light",
+        Mode::Dark => "Dark",
+        Mode::System => "Follow system",
+    }
+}
+
+/// One labelled line of background colours; the chosen one has the blue outline.
+fn swatches(ui: &mut Ui, pal: Pal, title: &str, choices: &[Background], chosen: &mut Background) {
+    ui.label(RichText::new(title).size(13.5).color(pal.muted));
+    ui.add_space(6.0);
+    ui.horizontal_wrapped(|ui| {
+        for &b in choices {
+            let (r, resp) = ui.allocate_exact_size(vec2(96.0, 62.0), Sense::click());
+            ui.painter().rect_filled(r, 12.0, b.base());
+            let stroke = if *chosen == b { Stroke::new(2.0, pal.blue) } else { Stroke::new(1.0, pal.faint) };
+            ui.painter().rect_stroke(r, 12.0, stroke);
+            ui.painter().text(r.center_bottom() - vec2(0.0, 11.0), Align2::CENTER_CENTER, b.name(), FontId::proportional(11.5), if b.dark() { Color32::WHITE } else { Color32::BLACK });
+            if resp.clicked() {
+                *chosen = b;
+            }
+        }
+    });
 }
 
 /// The version history, read from version.js at the project root when MailChat is built, so it

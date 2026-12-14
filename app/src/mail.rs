@@ -1,4 +1,5 @@
 // Sample mail and the local (non-AI) sorting rule. See MECHANICS.md.
+use crate::search::FolderKind;
 use chrono::{DateTime, Duration, Local};
 use serde::{Deserialize, Serialize};
 use eframe::egui::Color32;
@@ -65,6 +66,59 @@ pub struct Msg {
     pub server_box: Option<String>,
     /// Set when the message carries a calendar invitation.
     pub invite: Option<crate::invite::Invite>,
+    /// Set for mail that only came from a search on the server. It is here to be read and
+    /// answered, and is no part of the mailbox: every list, count, sync and cache leaves it out.
+    pub found: Option<Found>,
+}
+
+/// Where a search found a message. Kept as it was even once the message has been moved.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Found {
+    /// The folder's name exactly as the server writes it.
+    pub mailbox: String,
+    pub uid: u32,
+    pub kind: FolderKind,
+}
+
+impl Found {
+    /// The folder it stands for here. Only mail that can be archived counts as Inbox: in
+    /// Gmail's All Mail nothing tells an archived message from one that isn't.
+    pub fn folder(&self) -> Folder {
+        match self.kind {
+            FolderKind::Inbox | FolderKind::Other => Folder::Inbox,
+            FolderKind::Sent => Folder::Sent,
+            FolderKind::Archive | FolderKind::All => Folder::Archive,
+        }
+    }
+}
+
+/// INBOX is the one folder name whose case doesn't count.
+pub fn canonical_box(name: &str) -> &str {
+    if name.eq_ignore_ascii_case("INBOX") { "INBOX" } else { name }
+}
+
+impl Msg {
+    /// The server folder and the id there that a read, star or move change must go to. Ids mean
+    /// nothing outside their folder. None when the change stays on this Mac: sample mail, Sent,
+    /// mail already moved, or a move on its way.
+    pub fn server_place(&self) -> Option<(&str, u32)> {
+        let uid = self.uid?;
+        match (&self.found, &self.server_box) {
+            (Some(f), Some(b)) if *b == f.mailbox => Some((canonical_box(b), uid)),
+            (None, None) => Some(("INBOX", uid)),
+            _ => None,
+        }
+    }
+
+    /// Found by a search, then archived, deleted or marked as spam.
+    pub fn moved_away(&self) -> bool {
+        self.found.as_ref().map_or(false, |f| self.folder != f.folder())
+    }
+
+    /// Found by a search and not downloaded yet: there is only its headers.
+    pub fn headers_only(&self) -> bool {
+        self.found.is_some() && self.raw.is_none()
+    }
 }
 
 const ORDER_WORDS: [&str; 10] = [
@@ -135,6 +189,7 @@ pub fn sample_mail(now: DateTime<Local>) -> (Vec<Account>, Vec<Msg>) {
             raw: None,
             server_box: None,
             invite: None,
+            found: None,
         });
     }
     // One message already snoozed, one archived, one sent.
@@ -160,6 +215,7 @@ pub fn sample_mail(now: DateTime<Local>) -> (Vec<Account>, Vec<Msg>) {
             raw: None,
             server_box: None,
             invite: None,
+            found: None,
     });
     msgs.push(Msg {
         id: n + 2,
@@ -182,6 +238,7 @@ pub fn sample_mail(now: DateTime<Local>) -> (Vec<Account>, Vec<Msg>) {
             raw: None,
             server_box: None,
             invite: None,
+            found: None,
     });
     (accounts, msgs)
 }

@@ -116,5 +116,6 @@ pub fn to_msg(c: Cached, id: usize, account: usize) -> Msg {
         raw: None,
         server_box: c.server_box,
         invite: c.invite,
+        found: None,
     }
 }
