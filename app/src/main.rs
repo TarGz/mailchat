@@ -548,12 +548,16 @@ impl App {
     }
 
     /// Rows shown in the list: one per sender in Today (with a count), one per message elsewhere.
+    /// Today, Primary, Orders and Other put unread mail on top and fold read mail below.
     fn rows(&self, now: DateTime<Local>) -> (Vec<(usize, usize)>, Vec<usize>) {
         let list = self.list(self.view, now);
-        if self.view != View::Today {
+        if !matches!(self.view, View::Today | View::Bucket(_)) {
             return (list.into_iter().map(|id| (id, 1)).collect(), vec![]);
         }
         let (unread, read): (Vec<usize>, Vec<usize>) = list.iter().partition(|&&id| self.msgs[self.idx(id).unwrap()].unread);
+        if self.view != View::Today {
+            return (unread.into_iter().map(|id| (id, 1)).collect(), read);
+        }
         let mut rows: Vec<(usize, usize)> = Vec::new();
         let mut seen: HashMap<&str, usize> = HashMap::new();
         for id in &unread {
@@ -1510,6 +1514,7 @@ impl App {
                     ui.set_width(ui.available_width());
                     let (title, sub) = match self.view {
                         View::Today if !read.is_empty() => ("No unread mail left today.", "Read mail is folded below."),
+                        View::Bucket(_) if !read.is_empty() => ("Everything is read", "Read mail is folded below."),
                         View::Today => ("No mail today", "Earlier mail is still available in Primary, Orders, and Other."),
                         View::Snoozed => ("Nothing snoozed", "Messages you snooze will wait here until they return to your inbox."),
                         _ => ("Everything is read", "Nothing here right now."),
