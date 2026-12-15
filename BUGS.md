@@ -30,6 +30,12 @@ Moving a mail also erases mail that another app marked as deleted in that folder
 ### Undo can unmark a spam sender
 Mark X as spam, archive another mail from X, press Undo: X is no longer a spam sender.
 
+### Received attachments are not shown and can't be saved
+A mail with a PDF attached shows no attachment in the reader, and there is no way to download it.
+
+### Mail archivé encore visible dans la liste
+En mode test, un mail archivé reste dans Primary et n'apparaît pas dans Archive.
+
 ## Notes for the agent
 
 - Check this file before starting any task involving the affected areas.

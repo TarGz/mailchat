@@ -243,6 +243,73 @@ pub fn sample_mail(now: DateTime<Local>) -> (Vec<Account>, Vec<Msg>) {
     (accounts, msgs)
 }
 
+/// `--test-mail`: the app runs on made-up mail named after where it shows up, and never
+/// reads or writes the real settings, cache or keychain.
+pub fn test_mail_mode() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::args().any(|a| a == "--test-mail"))
+}
+
+/// Mail for `--test-mail`: each subject says the tab it belongs to, read or unread, and a number.
+pub fn test_mail(now: DateTime<Local>) -> (Vec<Account>, Vec<Msg>) {
+    let (accounts, _) = sample_mail(now);
+    let mut msgs = Vec::new();
+    let mut add = |kind: &str, state: &str, n: usize, minutes_ago: i64, bulk: bool, folder: Folder, starred: bool, snoozed: bool| {
+        let id = msgs.len() + 1;
+        let unread = state == "unread";
+        let addr = format!("{}{}{}@test.example", kind.to_lowercase(), state, n);
+        msgs.push(Msg {
+            id,
+            account: id % 2,
+            from_name: format!("{kind} sender {n}"),
+            from_addr: addr,
+            to: accounts[id % 2].address.clone(),
+            subject: format!("{kind} {state} mail #{n}"),
+            body: format!("This is test mail: {kind}, {state}, number {n}."),
+            received: now - Duration::minutes(minutes_ago),
+            unread,
+            starred,
+            bulk,
+            folder,
+            bucket: Bucket::Primary,
+            snoozed_until: if snoozed { Some(now + Duration::days(1)) } else { None },
+            attention: None,
+            tags: vec![],
+            uid: None,
+            raw: None,
+            server_box: None,
+            invite: None,
+            found: None,
+        });
+    };
+    // Today: received in the last minutes, so it is today whatever the hour.
+    for n in 1..=3 {
+        add("Today", "unread", n, n as i64, false, Folder::Inbox, false, false);
+    }
+    for n in 1..=3 {
+        add("Today", "read", n, 3 + n as i64, false, Folder::Inbox, false, false);
+    }
+    // Primary, Orders and Other: from earlier days, so they stay out of Today.
+    // "Orders" puts the word order in the subject; Other is bulk mail.
+    for (kind, bulk) in [("Primary", false), ("Orders", false), ("Other", true)] {
+        for n in 1..=3 {
+            add(kind, "unread", n, 60 * 24 * n as i64 + 60, bulk, Folder::Inbox, false, false);
+        }
+        for n in 1..=3 {
+            add(kind, "read", n, 60 * 24 * (3 + n as i64) + 60, bulk, Folder::Inbox, false, false);
+        }
+    }
+    for n in 1..=2 {
+        add("Starred", if n == 1 { "unread" } else { "read" }, n, 60 * 24 * 2 + n as i64, false, Folder::Inbox, true, false);
+        add("Snoozed", "read", n, 60 * 24 * 2 + n as i64, false, Folder::Inbox, false, true);
+        add("Archive", "read", n, 60 * 24 * 8 + n as i64, false, Folder::Archive, false, false);
+        add("Sent", "read", n, 60 * 24 * 8 + n as i64, false, Folder::Sent, false, false);
+        add("Trash", "read", n, 60 * 24 * 9 + n as i64, false, Folder::Trash, false, false);
+        add("Spam", "unread", n, 60 * 24 * 9 + n as i64, true, Folder::Spam, false, false);
+    }
+    (accounts, msgs)
+}
+
 /// The message as sent: the server's copy, or one written out for sample and sent mail.
 pub fn source_of(m: &Msg) -> Vec<u8> {
     if let Some(r) = &m.raw {

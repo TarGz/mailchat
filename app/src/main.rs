@@ -10,6 +10,7 @@ mod menubar;
 mod rich;
 mod search;
 mod settings;
+mod swipe;
 mod sync;
 mod update;
 mod webview;
@@ -262,8 +263,8 @@ struct App {
     page: Option<(usize, bool, Option<std::rc::Rc<String>>)>,
     /// Text views already worked out: message → (had its source, what to draw).
     texts: std::cell::RefCell<HashMap<usize, (bool, std::rc::Rc<rich::Text>)>>,
-    /// Its attached files, by name.
-    page_files: String,
+    /// The open message's attached files: (message, had its source, name and size of each).
+    files: std::cell::RefCell<Option<(usize, bool, std::rc::Rc<Vec<(String, usize)>>)>>,
     /// Where this frame wants the HTML view; None hides it.
     web_want: Option<(usize, Rect, std::rc::Rc<String>)>,
     #[cfg(target_os = "macos")]
@@ -304,6 +305,11 @@ struct App {
     update_rx: Receiver<update::UpdateEvent>,
     // changes going back to the mail server
     ectx: egui::Context,
+    /// The list as it stood when the first message was opened from it: next and previous
+    /// follow it, though opening marks each message read and so moves it in the live list.
+    reader_order: Vec<usize>,
+    /// Reader gestures: swipe left archives, swipe right marks as spam, scroll past the end opens the next.
+    swipe: swipe::Swipe,
     /// (account, folder, id there) of messages with a read/star/move change on its way.
     pending_flags: std::collections::HashSet<(String, String, u32)>,
     /// Moves held back until the Undo window has passed: (message id, when, where to).
@@ -336,7 +342,7 @@ impl App {
 
         let now = Local::now();
         // The screenshot check always uses the sample mail; otherwise saved accounts replace it.
-        let (cfg, cfg_pending) = if shot_path.is_some() {
+        let (cfg, cfg_pending) = if shot_path.is_some() || test_mail_mode() {
             let mut c = sync::Config::default();
             // --dark: the check in Dark mode. Only here, so it can never reach the real settings.
             if std::env::args().any(|a| a == "--dark") {
@@ -352,13 +358,13 @@ impl App {
         };
         let cfg_mtime = sync::modified();
         let (update_tx, update_rx) = channel();
-        let update_state = if shot_path.is_none() {
+        let update_state = if shot_path.is_none() && !test_mail_mode() {
             update::start(update_tx.clone(), ctx.clone());
             UpdateState::Checking
         } else {
             UpdateState::Idle
         };
-        let (mut accounts, mut msgs) = sample_mail(now);
+        let (mut accounts, mut msgs) = if test_mail_mode() { test_mail(now) } else { sample_mail(now) };
         if !cfg.accounts.is_empty() {
             accounts = cfg.accounts.iter().enumerate().map(|(i, a)| settings::account_from_cfg(i, a)).collect();
             msgs.clear();
@@ -444,7 +450,7 @@ impl App {
             sources: HashMap::new(),
             page: None,
             texts: Default::default(),
-            page_files: String::new(),
+            files: Default::default(),
             web_want: None,
             #[cfg(target_os = "macos")]
             web: None,
@@ -461,6 +467,8 @@ impl App {
             update_tx,
             update_rx,
             ectx: ctx.clone(),
+            swipe: swipe::Swipe::new(ctx),
+            reader_order: Vec::new(),
             pending_flags: Default::default(),
             pending_moves: Vec::new(),
             id_index: HashMap::new(),
@@ -772,6 +780,16 @@ impl App {
     }
 
     fn open_message(&mut self, id: usize) {
+        // Opened from the list: keep its order before this message is marked read.
+        if !self.reader_order.contains(&id) && self.results.is_none() {
+            let (rows, read) = self.rows(Local::now());
+            let mut order: Vec<usize> = rows.iter().map(|r| r.0).collect();
+            // Opened among the new mail: the end of the new mail is the end, then the list.
+            if !order.contains(&id) {
+                order.extend(read);
+            }
+            self.reader_order = order;
+        }
         self.show_source = false;
         // Every mail opens on the text view, whatever the last one was showing.
         self.original_view = false;
@@ -1046,6 +1064,11 @@ impl App {
     fn draw(&mut self, ctx: &egui::Context) {
         let now = Local::now();
         let t = ctx.input(|i| i.time);
+        self.swipe.begin_frame();
+        // Back on the list: the next message opened takes the list as it is then.
+        if self.open.is_none() {
+            self.reader_order.clear();
+        }
         // Asking macOS is what registers the app in System Settings. It has to happen once
         // the app is really up: from App::new the request is dropped without an answer.
         if !self.notify_asked && t > 0.5 {
@@ -2280,6 +2303,11 @@ impl App {
         let (rows, read) = if self.results.is_some() { (vec![], vec![]) } else { self.rows(now) };
         let mut order: Vec<usize> = rows.iter().map(|r| r.0).collect();
         order.extend(read);
+        // Follow the list as it was when it was opened, without what has left it since.
+        if self.results.is_none() && self.reader_order.contains(&id) {
+            let live: std::collections::HashSet<usize> = order.iter().copied().collect();
+            order = self.reader_order.iter().copied().filter(|x| *x == id || live.contains(x)).collect();
+        }
         let pos = order.iter().position(|&x| x == id);
         let mut go: Option<usize> = None;
         let mut step = 0;
@@ -2311,12 +2339,70 @@ impl App {
         // Newsletters are laid out about 600 wide: give them that plus their own margins.
         let col_w = (area.width() - 120.0).clamp(360.0, if page.is_some() { 760.0 } else { 660.0 });
         let col = Rect::from_min_max(pos2(area.center().x - col_w / 2.0, area.top() + 54.0), pos2(area.center().x + col_w / 2.0, area.bottom() - 74.0));
-        let mut body = ui.child_ui(col, egui::Layout::top_down(egui::Align::Min), None);
+
+        // Gestures: swipe left archives, swipe right marks as spam, scrolling on past the end
+        // (or the top) opens the next (or the previous) message.
+        let Some(cur) = self.idx(id).map(|i| self.msgs[i].clone()) else { return };
+        let next_id = pos.and_then(|p| order.get(p + 1)).copied();
+        let prev_id = pos.and_then(|p| p.checked_sub(1)).and_then(|p| order.get(p)).copied();
+        let subject = |x: Option<usize>| x.and_then(|n| self.idx(n)).map(|i| self.msgs[i].subject.clone());
+        // On the last message, pulling past the end goes back to the list (an empty subject).
+        let (next_s, prev_s) = if self.results.is_some() { (None, None) } else { (subject(next_id).or(Some(String::new())), subject(prev_id)) };
+        let covered = self.menu_open || self.find.open || self.snooze.is_some() || ui.ctx().memory(|m| m.any_popup_open());
+        let gesture = self.swipe.frame(
+            ui.ctx(),
+            swipe::Ctx {
+                card_w: col_w,
+                next: next_s.as_deref(),
+                prev: prev_s.as_deref(),
+                allow_archive: cur.folder != Folder::Archive && !(cur.found.is_some() && cur.folder != Folder::Inbox),
+                allow_spam: cur.folder != Folder::Spam && cur.folder != Folder::Sent,
+                covered,
+            },
+        );
+        if let Some(g) = gesture {
+            match g {
+                swipe::Out::Next | swipe::Out::Prev => {
+                    if let Some(n) = if g == swipe::Out::Next { next_id } else { prev_id } {
+                        self.open_message(n);
+                        self.swipe.enter(g, col_w);
+                    } else if g == swipe::Out::Next {
+                        // Read to the end of the last one: back to the list.
+                        self.open = None;
+                    }
+                }
+                swipe::Out::Archive | swipe::Out::Spam => {
+                    let after = next_id.or(prev_id);
+                    if g == swipe::Out::Archive {
+                        self.move_to(id, Folder::Archive, t);
+                    } else {
+                        self.mark_spam(id, t);
+                    }
+                    // Swiped away: the next message comes in, as in a stack of cards.
+                    if self.open.is_none() && self.results.is_none() {
+                        if let Some(n) = after {
+                            self.open_message(n);
+                        }
+                    }
+                    if self.open.is_some() {
+                        self.swipe.enter(g, col_w);
+                    }
+                }
+            }
+            return;
+        }
+        let card_col = col.translate(self.swipe.offset());
+        let lane = if page.is_some() { card_col } else { Rect::from_min_size(card_col.min, vec2(col_w, (self.swipe.content_h - 20.0).clamp(80.0, col.height()))) };
+        self.swipe.paint_lane(ui.painter(), lane.translate(-vec2(self.swipe.offset().x, 0.0)), pal.faint, pal.muted, pal.green);
+
+        let mut body = ui.child_ui(card_col, egui::Layout::top_down(egui::Align::Min), None);
         let thread = self.thread(id);
         if let Some(page) = page {
+            self.swipe.at_top = false;
+            self.swipe.at_bottom = false;
             self.html_card(&mut body, id, page);
         } else {
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(&mut body, |ui| {
+        let scrolled = egui::ScrollArea::vertical().auto_shrink([false, false]).show(&mut body, |ui| {
             if thread.len() > 1 && self.thread_view && !self.original_view {
                 self.bubbles(ui, &thread);
             } else {
@@ -2335,7 +2421,12 @@ impl App {
             }
             ui.add_space(20.0);
         });
+        let (off, content, view) = (scrolled.state.offset.y, scrolled.content_size.y, scrolled.inner_rect.height());
+        self.swipe.at_top = off <= 0.5;
+        self.swipe.at_bottom = off >= content - view - 1.0;
+        self.swipe.content_h = content;
         }
+        self.swipe.paint_peek(ui.painter(), col, pal.card, pal.ink, pal.blue);
 
         // bottom: action pills and Reply
         let bottom = Rect::from_min_size(pos2(col.left(), area.bottom() - 62.0), vec2(col_w, 42.0));
@@ -2523,14 +2614,6 @@ impl App {
         if !fresh {
             let msg = raw.as_ref().and_then(|r| mail_parser::MessageParser::default().parse(r.as_slice()));
             let page = msg.as_ref().and_then(webview::page);
-            // Pictures placed in the page have a Content-ID: they are not files to list.
-            self.page_files = msg
-                .iter()
-                .flat_map(|m| m.attachments())
-                .filter(|a| a.content_id().is_none())
-                .map(|a| a.attachment_name().unwrap_or("unnamed").to_string())
-                .collect::<Vec<_>>()
-                .join(" · ");
             self.page = Some((id, raw.is_some(), page.map(std::rc::Rc::new)));
         }
         self.page.as_ref().and_then(|p| p.2.clone())
@@ -2552,11 +2635,16 @@ impl App {
             open_html(id, &page);
         }
         self.source_buttons(&mut foot_ui, &m);
-        if !self.page_files.is_empty() {
-            let files = RichText::new(format!("Attachments · {}", self.page_files)).size(12.5).color(pal.muted);
-            foot_ui.add(egui::Label::new(files).truncate());
+        // The files sit under the page, above the buttons, in one row that scrolls sideways.
+        let mut bottom = foot.top() - 8.0;
+        if !self.attachments_of(&m).is_empty() {
+            let files = Rect::from_min_max(pos2(card.left() + 18.0, foot.top() - 92.0), pos2(card.right() - 18.0, foot.top() - 4.0));
+            ui.painter().line_segment([pos2(card.left(), files.top() - 6.0), pos2(card.right(), files.top() - 6.0)], Stroke::new(1.0, pal.faint));
+            let mut files_ui = ui.child_ui(files, egui::Layout::top_down(egui::Align::Min), None);
+            self.attachment_block(&mut files_ui, &m, true);
+            bottom = files.top() - 8.0;
         }
-        let web = Rect::from_min_max(pos2(card.left(), top), pos2(card.right(), foot.top() - 8.0));
+        let web = Rect::from_min_max(pos2(card.left(), top), pos2(card.right(), bottom));
         if web.height() > 40.0 {
             self.web_want = Some((id, web, page));
         }
@@ -2814,6 +2902,10 @@ impl App {
                     } else {
                         self.body_text(ui, &m, 15.5, 24.0);
                     }
+                    if !m.headers_only() && !self.attachments_of(&m).is_empty() {
+                        ui.add_space(24.0);
+                        self.attachment_block(ui, &m, false);
+                    }
                 });
             });
         });
@@ -2829,6 +2921,154 @@ impl App {
         }
         let size = m.raw.as_ref().map_or(m.body.len(), |r| r.len());
         ui.label(RichText::new(format!("{} KB", (size + 1023) / 1024)).size(12.5).color(self.pal().muted));
+    }
+
+    /// The files attached to a message, as (name, size), worked out once per message and
+    /// again when its source arrives. Empty while only the cached text is here.
+    fn attachments_of(&self, m: &Msg) -> std::rc::Rc<Vec<(String, usize)>> {
+        let had = m.raw.is_some();
+        if let Some((_, _, f)) = self.files.borrow().as_ref().filter(|(i, h, _)| *i == m.id && *h == had) {
+            return f.clone();
+        }
+        let list: Vec<(String, usize)> = m
+            .raw
+            .as_ref()
+            .and_then(|r| mail_parser::MessageParser::default().parse(r.as_slice()))
+            .map(|msg| msg.attachments().filter(|a| is_file(a)).map(|a| (file_name(a), a.contents().len())).collect())
+            .unwrap_or_default();
+        let list = std::rc::Rc::new(list);
+        *self.files.borrow_mut() = Some((m.id, had, list.clone()));
+        list
+    }
+
+    /// The files at the bottom of the message: "2 attachments · Save all", then one tile per
+    /// file with its kind, name and size. A click on a tile asks where to save it.
+    /// `one_row`: a single row that scrolls sideways (under the HTML view, where height is short).
+    fn attachment_block(&mut self, ui: &mut Ui, m: &Msg, one_row: bool) {
+        let pal = self.pal();
+        let files = self.attachments_of(m);
+        if files.is_empty() {
+            return;
+        }
+        let t = ui.ctx().input(|i| i.time);
+        ui.horizontal(|ui| {
+            let (r, _) = ui.allocate_exact_size(Vec2::splat(15.0), Sense::hover());
+            icons::draw(ui.painter(), r, Icon::Paperclip, pal.muted);
+            let n = files.len();
+            ui.label(RichText::new(format!("{n} attachment{}", if n > 1 { "s" } else { "" })).size(13.5).color(pal.muted));
+            if n > 1 {
+                ui.label(RichText::new("·").size(13.5).color(pal.muted));
+                let all = ui.add(egui::Label::new(RichText::new("Save all").size(13.5).color(pal.blue)).sense(Sense::click()));
+                if all.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Choose a folder for all of them").clicked() {
+                    self.save_all_attachments(t, m);
+                }
+            }
+        });
+        ui.add_space(6.0);
+        let mut tiles = |ui: &mut Ui| {
+            ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+            for (n, (name, size)) in files.iter().enumerate() {
+                if self.attachment_tile(ui, name, *size).clicked() {
+                    self.save_attachment(t, m, n, name);
+                }
+            }
+        };
+        if one_row {
+            egui::ScrollArea::horizontal().id_salt(("files_row", m.id)).show(ui, |ui| ui.horizontal(|ui| tiles(ui)));
+        } else {
+            ui.horizontal_wrapped(|ui| tiles(ui));
+        }
+    }
+
+    /// One attached file: a page in the colour of its kind, its name on one line, its size under.
+    fn attachment_tile(&self, ui: &mut Ui, name: &str, size: usize) -> egui::Response {
+        let pal = self.pal();
+        let w = ui.available_width().clamp(180.0, 280.0);
+        let (r, resp) = ui.allocate_exact_size(vec2(w, 50.0), Sense::click());
+        let p = ui.painter().clone();
+        p.rect(r, 8.0, if resp.hovered() { pal.hover } else { pal.card }, Stroke::new(1.0, pal.faint));
+        let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
+        let kind = match ext.as_str() {
+            "pdf" => Color32::from_rgb(0xD2, 0x3F, 0x31),
+            "png" | "jpg" | "jpeg" | "gif" | "heic" | "webp" | "svg" | "tif" | "tiff" => Color32::from_rgb(0x2E, 0x9E, 0x5B),
+            "doc" | "docx" | "pages" | "txt" | "rtf" => Color32::from_rgb(0x2B, 0x5B, 0xF2),
+            "xls" | "xlsx" | "csv" | "numbers" => Color32::from_rgb(0x1F, 0x8A, 0x4C),
+            "ppt" | "pptx" | "key" => Color32::from_rgb(0xD9, 0x7A, 0x1E),
+            "zip" | "rar" | "7z" | "gz" => Color32::from_rgb(0x8A, 0x85, 0x7E),
+            _ => pal.muted,
+        };
+        // A page with its corner folded.
+        let doc = Rect::from_min_size(r.left_center() + vec2(14.0, -14.0), vec2(22.0, 28.0));
+        p.rect_filled(doc, 3.0, kind);
+        let c = doc.right_top();
+        p.add(egui::Shape::convex_polygon(vec![c + vec2(-7.0, 0.0), c, c + vec2(0.0, 7.0)], if resp.hovered() { pal.hover } else { pal.card }, Stroke::NONE));
+        p.add(egui::Shape::convex_polygon(vec![c + vec2(-7.0, 0.0), c + vec2(0.0, 7.0), c + vec2(-7.0, 7.0)], Color32::from_white_alpha(110), Stroke::NONE));
+        if !ext.is_empty() && ext.len() <= 4 {
+            p.text(doc.center() + vec2(0.0, 5.0), Align2::CENTER_CENTER, ext.to_uppercase(), FontId::proportional(7.0), Color32::WHITE);
+        }
+        let mut job = egui::text::LayoutJob::simple_singleline(name.to_string(), FontId::proportional(13.5), pal.ink);
+        job.wrap = egui::text::TextWrapping { max_width: w - 58.0, max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
+        let g = ui.fonts(|f| f.layout_job(job));
+        p.galley(pos2(r.left() + 48.0, r.top() + 8.0), g, pal.ink);
+        p.text(pos2(r.left() + 48.0, r.top() + 35.0), Align2::LEFT_CENTER, fmt_size(size), FontId::proportional(11.5), pal.muted);
+        resp.on_hover_text("Save to disk").on_hover_cursor(egui::CursorIcon::PointingHand)
+    }
+
+    /// Ask for a folder, then write every attached file there. A name already taken gets " 2".
+    fn save_all_attachments(&mut self, t: f64, m: &Msg) {
+        let Some(raw) = m.raw.clone() else { return };
+        let mut dialog = rfd::FileDialog::new().set_title("Save all attachments");
+        if let Some(d) = dirs::download_dir() {
+            dialog = dialog.set_directory(d);
+        }
+        let Some(dir) = dialog.pick_folder() else { return };
+        let Some(msg) = mail_parser::MessageParser::default().parse(raw.as_slice()) else {
+            self.toast(t, "Couldn't read the attachments", None);
+            return;
+        };
+        let (mut saved, mut failed) = (0, None);
+        for a in msg.attachments().filter(|a| is_file(a)) {
+            let name = file_name(a);
+            let mut path = dir.join(&name);
+            let mut k = 2;
+            while path.exists() {
+                let p = std::path::Path::new(&name);
+                let stem = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                path = dir.join(match p.extension() {
+                    Some(e) => format!("{stem} {k}.{}", e.to_string_lossy()),
+                    None => format!("{stem} {k}"),
+                });
+                k += 1;
+            }
+            match std::fs::write(&path, a.contents()) {
+                Ok(()) => saved += 1,
+                Err(e) => failed = Some(e.to_string()),
+            }
+        }
+        let folder = dir.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+        match failed {
+            None => self.toast(t, format!("Saved {saved} files to {folder}"), None),
+            Some(e) => self.toast(t, format!("Saved {saved} files to {folder}, one failed: {e}"), None),
+        }
+    }
+
+    /// Ask where, then write the n-th attached file there.
+    fn save_attachment(&mut self, t: f64, m: &Msg, n: usize, name: &str) {
+        let Some(raw) = m.raw.clone() else { return };
+        let mut dialog = rfd::FileDialog::new().set_title("Save attachment").set_file_name(name);
+        if let Some(d) = dirs::download_dir() {
+            dialog = dialog.set_directory(d);
+        }
+        let Some(path) = dialog.save_file() else { return };
+        let data = mail_parser::MessageParser::default()
+            .parse(raw.as_slice())
+            .and_then(|msg| msg.attachments().filter(|a| is_file(a)).nth(n).map(|a| a.contents().to_vec()));
+        let shown = path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+        match data.map(|d| std::fs::write(&path, d)) {
+            Some(Ok(())) => self.toast(t, format!("Saved {shown}"), None),
+            Some(Err(e)) => self.toast(t, format!("Couldn't save {shown}: {e}"), None),
+            None => self.toast(t, "Couldn't read that attachment", None),
+        }
     }
 
     /// The message as it was sent: its headers, its text untouched, its attachments,
@@ -2902,15 +3142,6 @@ impl App {
             });
             ui.label(RichText::new("Your browser shows it exactly as sent, and may load its remote images, which can tell the sender you opened it.").size(12.0).color(pal.muted));
             ui.add_space(12.0);
-        }
-
-        let atts: Vec<String> = msg
-            .attachments()
-            .map(|a| format!("{} ({} KB)", a.attachment_name().unwrap_or("unnamed"), (a.contents().len() + 1023) / 1024))
-            .collect();
-        if !atts.is_empty() {
-            ui.label(RichText::new(format!("Attachments · {}", atts.join(" · "))).size(12.5).color(pal.muted));
-            ui.add_space(10.0);
         }
 
         let text = msg.body_text(0).map(|t| t.to_string()).unwrap_or_default();
@@ -3813,4 +4044,34 @@ fn main() -> eframe::Result<()> {
     }
     options.viewport = viewport;
     eframe::run_native("mailchat", options, Box::new(move |cc| Ok(Box::new(App::new(&cc.egui_ctx, shot)))))
+}
+
+/// A part worth listing as a file. Pictures placed inside the page (an image with a Content-ID
+/// that isn't marked as an attachment) are not; a PDF with a Content-ID still is: Apple Mail
+/// and Outlook give one to every part.
+fn is_file(a: &mail_parser::MessagePart) -> bool {
+    let image = a.content_type().map_or(false, |c| c.ctype().eq_ignore_ascii_case("image"));
+    let attached = a.content_disposition().map_or(false, |d| d.is_attachment());
+    !(image && a.content_id().is_some() && !attached)
+}
+
+/// The name to save a part under: its own, without anything that would make it a path.
+fn file_name(a: &mail_parser::MessagePart) -> String {
+    let name: String = a.attachment_name().unwrap_or("").chars().map(|c| if matches!(c, '/' | '\\' | ':') { '-' } else { c }).collect();
+    let name = name.trim().trim_start_matches('.').to_string();
+    if !name.is_empty() {
+        return name;
+    }
+    match a.content_type().and_then(|c| c.subtype()) {
+        Some(ext) => format!("attachment.{}", ext.to_ascii_lowercase()),
+        None => "attachment".into(),
+    }
+}
+
+fn fmt_size(bytes: usize) -> String {
+    if bytes >= 1024 * 1024 {
+        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+    } else {
+        format!("{} KB", (bytes + 1023) / 1024)
+    }
 }

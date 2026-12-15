@@ -123,6 +123,10 @@ impl App {
         if self.cfg_pending {
             return Err("your settings are still downloading from iCloud".into());
         }
+        // --test-mail never touches the real settings.
+        if crate::mail::test_mail_mode() {
+            return Ok(());
+        }
         sync::save_config(&self.cfg)?;
         self.cfg_mtime = sync::modified();
         Ok(())
@@ -131,7 +135,7 @@ impl App {
     /// Re-read settings.json if another Mac changed it (last write wins, no merging).
     pub(super) fn reload_config(&mut self, ctx: &egui::Context, t: f64) {
         let mtime = sync::modified();
-        if !self.cfg_pending && mtime == self.cfg_mtime {
+        if crate::mail::test_mail_mode() || (!self.cfg_pending && mtime == self.cfg_mtime) {
             return;
         }
         match sync::load_config() {
@@ -276,6 +280,9 @@ impl App {
     /// Write the mail of every configured account to the local cache. Called after a sync,
     /// which is also the only moment the list can have changed on the server's side.
     pub(super) fn save_cache(&self) {
+        if crate::mail::test_mail_mode() {
+            return;
+        }
         let cap = self.cfg.sync.max_messages as usize;
         let mut by_email: std::collections::HashMap<String, Vec<crate::cache::Cached>> = Default::default();
         for (i, a) in self.cfg.accounts.iter().enumerate() {

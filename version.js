@@ -1,8 +1,18 @@
 // MailChat version. Must match `version` in app/Cargo.toml, which the binary reads.
 // Every commit bumps both together and adds an entry at the top of CHANGELOG.
-const VERSION = "0.13.1";
+const VERSION = "0.14.0";
 
 const CHANGELOG = [
+  {
+    version: "0.14.0",
+    date: "2026-12-15",
+    changes: [
+      "Reader gestures: swipe left archives, swipe right marks as spam. The action happens when the fingers lift past the line; lifted before it, the mail comes back",
+      "Scrolling on past the end of a mail opens the next one, past the top the previous one. With a mouse, Shift + wheel swipes",
+      "Opened among the unread, the last unread is the end: scrolling past it goes back to the list instead of into the read mail",
+      "Test mode: launched with --test-mail, the app shows made-up mail named after its tab (Today unread mail #1…) and never touches the real settings, cache or accounts",
+    ],
+  },
   {
     version: "0.13.1",
     date: "2026-12-15",
