@@ -1,0 +1,32 @@
+{
+  "tool": "targz-charte App icon",
+  "controls": {
+    "mode": "light",
+    "dark": {
+      "ic_ground": "#0B0B0D",
+      "ic_ink": "#FFFFFF",
+      "ic_margin": "0.16",
+      "ic_clip": "spread",
+      "ic_erode": "0",
+      "ic_shift": "8",
+      "ic_pixel": "8",
+      "ic_blur": "0"
+    },
+    "light": {
+      "ic_ground": "orange",
+      "ic_ink": "#FFFFFF",
+      "ic_margin": "0.16",
+      "ic_clip": "spread",
+      "ic_erode": "0",
+      "ic_shift": "0",
+      "ic_pixel": "8",
+      "ic_blur": "0"
+    },
+    "shared": {
+      "ic_glyph": "phosphor",
+      "ic_weight": "fill",
+      "ic_plate": "macos"
+    },
+    "picked": "chat-dots"
+  }
+}

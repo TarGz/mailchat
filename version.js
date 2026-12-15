@@ -1,8 +1,15 @@
 // MailChat version. Must match `version` in app/Cargo.toml, which the binary reads.
 // Every commit bumps both together and adds an entry at the top of CHANGELOG.
-const VERSION = "0.13.0";
+const VERSION = "0.13.1";
 
 const CHANGELOG = [
+  {
+    version: "0.13.1",
+    date: "2026-12-15",
+    changes: [
+      "The source files of the chat-bubble icon are kept in the repository: the light and dark iconsets, their settings and the 1024 px renders",
+    ],
+  },
   {
     version: "0.13.0",
     date: "2026-12-15",
