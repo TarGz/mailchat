@@ -3768,8 +3768,16 @@ fn main() -> eframe::Result<()> {
         .with_inner_size([1360.0, 860.0])
         .with_min_inner_size([980.0, 600.0])
         .with_title("MailChat");
-    // The charte icon, chat glyph. assets/MailChat.icns is the same icon for the bundle.
-    if let Ok(img) = image::load_from_memory(include_bytes!("../assets/icon.png")) {
+    // Inside the .app the Dock shows the bundle icon, which follows light and dark
+    // (Assets.car, built in release.yml). An icon set here would replace it with one
+    // fixed picture; no icon makes eframe set the egui logo; an EMPTY one makes
+    // eframe leave the Dock alone. Outside a bundle (cargo run): the dark icon.
+    let in_bundle = std::env::current_exe()
+        .map(|p| p.to_string_lossy().contains(".app/Contents/MacOS/"))
+        .unwrap_or(false);
+    if in_bundle {
+        viewport = viewport.with_icon(egui::IconData::default());
+    } else if let Ok(img) = image::load_from_memory(include_bytes!("../assets/icon.png")) {
         let img = img.into_rgba8();
         let (w, h) = img.dimensions();
         viewport = viewport.with_icon(egui::IconData { rgba: img.into_raw(), width: w, height: h });

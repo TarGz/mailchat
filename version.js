@@ -1,8 +1,16 @@
 // MailChat version. Must match `version` in app/Cargo.toml, which the binary reads.
 // Every commit bumps both together and adds an entry at the top of CHANGELOG.
-const VERSION = "0.11.1";
+const VERSION = "0.12.0";
 
 const CHANGELOG = [
+  {
+    version: "0.12.0",
+    date: "2026-12-15",
+    changes: [
+      "The app icon follows light and dark mode: the chat bubbles, black and glitched in dark, orange gradient and flat in light. app/assets/AppIcon.icon is compiled into Assets.car by the release workflow and macOS 26 switches it with the system appearance",
+      "Inside the app, MailChat no longer sets its own Dock icon, so the Dock shows the icon that follows the mode. MailChat.icns is the new icon in dark, for older macOS",
+    ],
+  },
   {
     version: "0.11.1",
     date: "2026-12-15",
