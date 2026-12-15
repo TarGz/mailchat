@@ -37,7 +37,7 @@ pub fn start(tx: Sender<UpdateEvent>, ctx: eframe::egui::Context) {
 }
 
 fn fetch() -> Result<(String, String, Option<String>), String> {
-    let resp = ureq::get(&format!("https://api.github.com/repos/{REPO}/releases/latest"))
+    let resp = agent()?.get(&format!("https://api.github.com/repos/{REPO}/releases/latest"))
         .set("User-Agent", concat!("MailChat/", env!("CARGO_PKG_VERSION")))
         .set("Accept", "application/vnd.github+json")
         .timeout(Duration::from_secs(10))
@@ -126,8 +126,15 @@ fn do_install(asset: &str) -> Result<(), String> {
     std::process::exit(0);
 }
 
+/// HTTPS through macOS's own trust store (Keychain), not ureq's built-in list: a network that
+/// inspects traffic signs with a root only the Keychain knows, and ureq's list refused it.
+fn agent() -> Result<ureq::Agent, String> {
+    let tls = native_tls::TlsConnector::new().map_err(|e| e.to_string())?;
+    Ok(ureq::AgentBuilder::new().tls_connector(std::sync::Arc::new(tls)).build())
+}
+
 fn download(url: &str, to: &Path) -> Result<(), String> {
-    let resp = ureq::get(url)
+    let resp = agent()?.get(url)
         .set("User-Agent", concat!("MailChat/", env!("CARGO_PKG_VERSION")))
         .timeout(Duration::from_secs(120))
         .call()

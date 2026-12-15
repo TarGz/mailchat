@@ -1,8 +1,15 @@
 // MailChat version. Must match `version` in app/Cargo.toml, which the binary reads.
 // Every commit bumps both together and adds an entry at the top of CHANGELOG.
-const VERSION = "0.11.0";
+const VERSION = "0.11.1";
 
 const CHANGELOG = [
+  {
+    version: "0.11.1",
+    date: "2026-12-15",
+    changes: [
+      "Updates use the certificates trusted by macOS. On a network that inspects traffic, the download used to fail with \"invalid peer certificate: UnknownIssuer\"",
+    ],
+  },
   {
     version: "0.11.0",
     date: "2026-12-14",
