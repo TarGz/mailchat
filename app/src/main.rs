@@ -308,7 +308,7 @@ struct App {
     /// The list as it stood when the first message was opened from it: next and previous
     /// follow it, though opening marks each message read and so moves it in the live list.
     reader_order: Vec<usize>,
-    /// Reader gestures: swipe left archives, swipe right marks as spam, scroll past the end opens the next.
+    /// Reader gestures: swipe left archives, swipe right marks as spam, ⌘ + scroll opens the next or previous.
     swipe: swipe::Swipe,
     /// (account, folder, id there) of messages with a read/star/move change on its way.
     pending_flags: std::collections::HashSet<(String, String, u32)>,
@@ -2340,8 +2340,8 @@ impl App {
         let col_w = (area.width() - 120.0).clamp(360.0, if page.is_some() { 760.0 } else { 660.0 });
         let col = Rect::from_min_max(pos2(area.center().x - col_w / 2.0, area.top() + 54.0), pos2(area.center().x + col_w / 2.0, area.bottom() - 74.0));
 
-        // Gestures: swipe left archives, swipe right marks as spam, scrolling on past the end
-        // (or the top) opens the next (or the previous) message.
+        // Gestures: swipe left archives, swipe right marks as spam, ⌘ + scroll down (or up)
+        // opens the next (or the previous) message.
         let Some(cur) = self.idx(id).map(|i| self.msgs[i].clone()) else { return };
         let next_id = pos.and_then(|p| order.get(p + 1)).copied();
         let prev_id = pos.and_then(|p| p.checked_sub(1)).and_then(|p| order.get(p)).copied();
@@ -2402,7 +2402,12 @@ impl App {
             self.swipe.at_bottom = false;
             self.html_card(&mut body, id, page);
         } else {
-        let scrolled = egui::ScrollArea::vertical().auto_shrink([false, false]).show(&mut body, |ui| {
+        // One scroll position per message, so the next one opens at its top. No scroll bar.
+        let scrolled = egui::ScrollArea::vertical()
+            .id_salt(("reader", id))
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+            .auto_shrink([false, false])
+            .show(&mut body, |ui| {
             if thread.len() > 1 && self.thread_view && !self.original_view {
                 self.bubbles(ui, &thread);
             } else {

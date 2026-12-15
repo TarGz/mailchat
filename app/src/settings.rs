@@ -91,6 +91,32 @@ pub(super) fn known_ids(msgs: &[Msg], ai: usize) -> (HashSet<u32>, HashSet<u32>)
     (inbox, sent)
 }
 
+/// The ids of the server's archive folder this Mac already has: archived mail that came from
+/// that folder (mail archived here has no id there until the folder is read again).
+pub(super) fn known_archive(msgs: &[Msg], ai: usize) -> HashSet<u32> {
+    msgs.iter()
+        .filter(|m| m.account == ai && m.found.is_none() && m.folder == Folder::Archive)
+        .filter(|m| m.server_box.as_deref().map_or(false, |b| !b.starts_with('→')))
+        .filter_map(|m| m.uid)
+        .collect()
+}
+
+/// Archived mail of an account that the server's archive folder must now stand for: copies
+/// this Mac archived itself (no id there yet) and server copies gone from the folder. Only in the
+/// download window, and never one whose move is still on its way.
+pub(super) fn stale_archive(msgs: &[Msg], ai: usize, archive_box: &str, on_server: &HashSet<u32>, since: DateTime<Local>) -> Vec<usize> {
+    msgs.iter()
+        .enumerate()
+        .filter(|(_, m)| m.found.is_none() && m.account == ai && m.folder == Folder::Archive && m.received >= since)
+        .filter(|(_, m)| match (m.uid, m.server_box.as_deref()) {
+            (Some(u), Some(b)) if b == archive_box => !on_server.contains(&u),
+            (None, b) => b.map_or(true, |b| !b.starts_with('→')),
+            _ => false,
+        })
+        .map(|(i, _)| i)
+        .collect()
+}
+
 /// Where the message the server's Inbox calls `uid` is in the list.
 pub(super) fn in_inbox(msgs: &[Msg], ai: usize, uid: u32) -> Option<usize> {
     msgs.iter().position(|m| m.found.is_none() && m.account == ai && m.uid == Some(uid) && m.server_box.is_none())
@@ -208,7 +234,8 @@ impl App {
             Ok(pw) => {
                 self.acct_status.insert(acc.email.clone(), AcctStatus::Syncing);
                 let (known_inbox, known_sent) = known_ids(&self.msgs, ai);
-                sync::start(acc, pw, self.cfg.sync, false, known_inbox, known_sent, self.sync_tx.clone(), ctx.clone());
+                let known_archive = known_archive(&self.msgs, ai);
+                sync::start(acc, pw, self.cfg.sync, false, known_inbox, known_sent, known_archive, self.sync_tx.clone(), ctx.clone());
             }
             Err(sync::PwError::Missing) => {
                 eprintln!("[mailchat] {}: password missing from this Mac's keychain", acc.email);
@@ -338,15 +365,24 @@ impl App {
                 self.msgs[i].starred = flagged;
             }
         }
-        // Gone from the server's Inbox: archived, moved or deleted on another device.
+        // Gone from the server's Inbox: archived, moved or deleted on another device. It leaves
+        // the list; if it was archived, the archive folder brings it back below.
         let pending = |u: u32| self.pending_flags.contains(&(email.to_string(), "INBOX".to_string(), u));
         let left = left_inbox(&self.msgs, ai, &r.inbox_uids, r.since, pending);
         let gone = left.len();
-        for i in left {
-            let m = &mut self.msgs[i];
-            m.folder = Folder::Archive;
-            m.snoozed_until = None;
-            m.uid = None;
+        let mut drop: HashSet<usize> = left.into_iter().collect();
+        // Archive is the server's archive folder: what it holds, nothing else.
+        if let Some(archive_box) = r.archive_box.clone() {
+            drop.extend(stale_archive(&self.msgs, ai, &archive_box, &r.archive_uids, r.since));
+        }
+        if !drop.is_empty() {
+            let mut i = 0;
+            self.msgs.retain(|_| {
+                let keep = !drop.contains(&i);
+                i += 1;
+                keep
+            });
+            self.forget_lists();
         }
         // New mail. An account's very first sync brings the whole window down at once, so
         // notifying then would mean one banner per message: only announce once we have
@@ -368,6 +404,21 @@ impl App {
             }
             self.msgs.push(m);
             new += 1;
+        }
+        if let Some(archive_box) = r.archive_box {
+            for (uid, seen, flagged) in r.archive_flags {
+                if let Some(m) = self.msgs.iter_mut().find(|m| m.found.is_none() && m.account == ai && m.uid == Some(uid) && m.server_box.as_deref() == Some(archive_box.as_str())) {
+                    m.unread = !seen;
+                    m.starred = flagged;
+                }
+            }
+            for f in r.archive_new {
+                if self.msgs.iter().any(|m| m.found.is_none() && m.account == ai && m.uid == Some(f.uid) && m.server_box.as_deref() == Some(archive_box.as_str())) {
+                    continue;
+                }
+                let m = self.msg_from_fetched(ai, f, Folder::Archive, Some(archive_box.clone()));
+                self.msgs.push(m);
+            }
         }
         if let Some(sent_box) = r.sent_box {
             for f in r.sent_new {
@@ -391,7 +442,7 @@ impl App {
         if new > 0 {
             self.toast(t, format!("Synced {new} new messages"), None);
         } else if gone > 0 {
-            self.toast(t, format!("{gone} messages were archived or moved on another device"), None);
+            self.toast(t, format!("{gone} messages left the Inbox on another device"), None);
         }
     }
 
@@ -465,7 +516,7 @@ impl App {
         f.testing = true;
         f.email = email.clone();
         let acc = ImapAccount { email, name: f.name.trim().to_string(), host, port, username, smtp_host: f.smtp_host.trim().to_string(), smtp_port: f.smtp_port.trim().parse().unwrap_or(465) };
-        sync::start(acc, f.password.clone(), self.cfg.sync, true, Default::default(), Default::default(), self.sync_tx.clone(), ctx.clone());
+        sync::start(acc, f.password.clone(), self.cfg.sync, true, Default::default(), Default::default(), Default::default(), self.sync_tx.clone(), ctx.clone());
     }
 
     fn finish_add(&mut self, email: &str, ctx: &egui::Context, t: f64) {

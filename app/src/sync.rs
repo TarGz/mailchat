@@ -313,6 +313,13 @@ pub struct SyncResult {
     /// Sent messages this Mac didn't have yet, and the Sent folder's name on the server.
     pub sent_new: Vec<Fetched>,
     pub sent_box: Option<String>,
+    /// The server's archive folder (Gmail: All Mail, minus what is in the Inbox or Sent): its
+    /// name, the messages this Mac didn't have yet, the read / starred state of the others, and
+    /// every id it has in the download window.
+    pub archive_box: Option<String>,
+    pub archive_new: Vec<Fetched>,
+    pub archive_flags: Vec<(u32, bool, bool)>,
+    pub archive_uids: std::collections::HashSet<u32>,
 }
 
 /// What a message must look like on the server before it is changed. For mail a search found:
@@ -384,21 +391,25 @@ pub fn start(
     connect_only: bool,
     known_inbox: std::collections::HashSet<u32>,
     known_sent: std::collections::HashSet<u32>,
+    known_archive: std::collections::HashSet<u32>,
     tx: Sender<SyncEvent>,
     ctx: eframe::egui::Context,
 ) {
     std::thread::spawn(move || {
         let email = account.email.clone();
-        let ev = match fetch(&account, &password, settings, connect_only, &known_inbox, &known_sent) {
+        let ev = match fetch(&account, &password, settings, connect_only, &known_inbox, &known_sent, &known_archive) {
             Ok(result) => {
                 if !connect_only {
                     eprintln!(
-                        "[mailchat] {email}: synced · {} new in Inbox · {} read/star states · {} in server Inbox window · {} new in Sent ({})",
+                        "[mailchat] {email}: synced · {} new in Inbox · {} read/star states · {} in server Inbox window · {} new in Sent ({}) · {} new, {} in window in Archive ({})",
                         result.inbox_new.len(),
                         result.inbox_flags.len(),
                         result.inbox_uids.len(),
                         result.sent_new.len(),
-                        result.sent_box.as_deref().unwrap_or("no Sent folder found")
+                        result.sent_box.as_deref().unwrap_or("no Sent folder found"),
+                        result.archive_new.len(),
+                        result.archive_uids.len(),
+                        result.archive_box.as_deref().unwrap_or("no Archive folder found")
                     );
                 }
                 SyncEvent::Done { email, result, connect_only }
@@ -537,6 +548,17 @@ fn dest_kind(d: Dest) -> BoxKind {
     }
 }
 
+/// The archive folder, and whether it is Gmail's All Mail (which also holds the Inbox and Sent).
+/// The same folder archiving moves mail to.
+fn find_archive(session: &mut Session) -> Option<(String, bool)> {
+    let name = find_box(session, BoxKind::Archive)?;
+    let names = session.list(Some(""), Some("*")).ok()?;
+    let all = names.iter().filter(|n| n.name() == name).any(|n| {
+        n.attributes().iter().any(|a| matches!(a, imap::types::NameAttribute::Custom(c) if c.to_lowercase() == "\\all"))
+    }) || name.to_lowercase().ends_with("all mail");
+    Some((name, all))
+}
+
 /// Find a special folder: by the flag the server gives it (\Sent, \Archive, \Trash, \Junk, or
 /// Gmail's \All for archiving), else by the usual names.
 fn find_box(session: &mut imap::Session<native_tls::TlsStream<std::net::TcpStream>>, kind: BoxKind) -> Option<String> {
@@ -627,10 +649,10 @@ fn calendar_part(msg: &mail_parser::Message) -> Option<String> {
 
 type Session = imap::Session<native_tls::TlsStream<std::net::TcpStream>>;
 
-/// The newest `keep` messages of the selected folder since `since`: download the ones not in
-/// `known`, and read the flags of the ones that are.
-fn fetch_folder(session: &mut Session, since: &str, keep: usize, known: &std::collections::HashSet<u32>, own: &str) -> Result<(Vec<Fetched>, Vec<(u32, bool, bool)>, std::collections::HashSet<u32>), String> {
-    let mut uids: Vec<u32> = session.uid_search(format!("SINCE {since}")).map_err(|e| format!("Search failed: {e}"))?.into_iter().collect();
+/// The newest `keep` messages of the selected folder matching `criteria` (an IMAP search, the
+/// download window at least): download the ones not in `known`, and read the flags of the others.
+fn fetch_folder(session: &mut Session, criteria: &str, keep: usize, known: &std::collections::HashSet<u32>, own: &str) -> Result<(Vec<Fetched>, Vec<(u32, bool, bool)>, std::collections::HashSet<u32>), String> {
+    let mut uids: Vec<u32> = session.uid_search(criteria).map_err(|e| format!("Search failed: {e}"))?.into_iter().collect();
     uids.sort_unstable();
     let all: std::collections::HashSet<u32> = uids.iter().copied().collect();
     if uids.len() > keep {
@@ -664,6 +686,7 @@ fn fetch(
     connect_only: bool,
     known_inbox: &std::collections::HashSet<u32>,
     known_sent: &std::collections::HashSet<u32>,
+    known_archive: &std::collections::HashSet<u32>,
 ) -> Result<SyncResult, String> {
     let mut session = connect(a, password)?;
     session.select("INBOX").map_err(|e| format!("Inbox folder not found: {e}"))?;
@@ -675,24 +698,45 @@ fn fetch(
         since: since_dt,
         sent_new: vec![],
         sent_box: None,
+        archive_box: None,
+        archive_new: vec![],
+        archive_flags: vec![],
+        archive_uids: Default::default(),
     };
     if connect_only {
         let _ = session.logout();
         return Ok(result);
     }
     let since = since_dt.format("%d-%b-%Y").to_string();
-    let (new, flags, all) = fetch_folder(&mut session, &since, s.max_messages as usize, known_inbox, &a.email)?;
+    let window = format!("SINCE {since}");
+    let (new, flags, all) = fetch_folder(&mut session, &window, s.max_messages as usize, known_inbox, &a.email)?;
     result.inbox_new = new;
     result.inbox_flags = flags;
     result.inbox_uids = all;
     // Sent: the same window, half as many messages.
     if let Some(sent) = find_box(&mut session, BoxKind::Sent) {
         if session.select(&sent).is_ok() {
-            if let Ok((new, _, _)) = fetch_folder(&mut session, &since, (s.max_messages as usize / 2).max(50), known_sent, &a.email) {
+            if let Ok((new, _, _)) = fetch_folder(&mut session, &window, (s.max_messages as usize / 2).max(50), known_sent, &a.email) {
                 result.sent_new = new;
             }
         }
         result.sent_box = Some(sent);
+    }
+    // Archive: the server's archive folder, the same window, half as many messages. Gmail has
+    // none: archived mail is what All Mail holds outside the Inbox and Sent.
+    if let Some((archive, gmail)) = find_archive(&mut session) {
+        if session.select(&archive).is_ok() {
+            let criteria = if gmail { format!("{window} X-GM-RAW \"-in:inbox -in:sent -in:drafts\"") } else { window.clone() };
+            match fetch_folder(&mut session, &criteria, (s.max_messages as usize / 2).max(50), known_archive, &a.email) {
+                Ok((new, flags, all)) => {
+                    result.archive_new = new;
+                    result.archive_flags = flags;
+                    result.archive_uids = all;
+                    result.archive_box = Some(archive);
+                }
+                Err(e) => eprintln!("[mailchat] {}: archive folder not read: {e}", a.email),
+            }
+        }
     }
     let _ = session.logout();
     Ok(result)

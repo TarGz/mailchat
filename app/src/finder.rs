@@ -1019,7 +1019,7 @@ fn made_up_hits(email: &str, query: &str) -> Vec<Hit> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::settings::{cacheable, in_inbox, known_ids, left_inbox};
+    use crate::settings::{cacheable, in_inbox, known_archive, known_ids, left_inbox, stale_archive};
 
     fn at(seconds: i64) -> DateTime<Local> {
         Local.timestamp_opt(1_700_000_000 + seconds, 0).unwrap()
@@ -1175,6 +1175,32 @@ mod tests {
         assert!(left_inbox(&msgs, 0, &HashSet::new(), at(-1000), |u| u == 10).is_empty());
         sent.found = None;
         assert_eq!(known_ids(&[sent], 0).1, HashSet::from([6]));
+    }
+
+    #[test]
+    fn archive_is_the_server_archive_folder() {
+        let from_server = |id, uid| {
+            let mut m = inbox(id, uid, "Archived", 0);
+            m.folder = Folder::Archive;
+            m.server_box = Some("Archive".into());
+            m
+        };
+        let kept = from_server(1, 7);
+        let gone = from_server(2, 8);
+        // Archived here: the move is done, the folder gives it a new id at the next sync.
+        let mut here = inbox(3, 9, "Archived here", 0);
+        here.folder = Folder::Archive;
+        here.uid = None;
+        here.server_box = Some("Archive".into());
+        // Still on its way to the server: left alone.
+        let mut moving = here.clone();
+        moving.id = 4;
+        moving.server_box = Some("→Archive".into());
+        let msgs = [kept, gone, here, moving];
+        assert_eq!(known_archive(&msgs, 0), HashSet::from([7, 8]));
+        assert_eq!(stale_archive(&msgs, 0, "Archive", &HashSet::from([7]), at(-1000)), [1, 2]);
+        // Outside the download window nothing is dropped: the sync can't bring it back.
+        assert!(stale_archive(&msgs, 0, "Archive", &HashSet::from([7]), at(1000)).is_empty());
     }
 
     #[test]

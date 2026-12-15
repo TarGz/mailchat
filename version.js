@@ -1,8 +1,19 @@
 // MailChat version. Must match `version` in app/Cargo.toml, which the binary reads.
 // Every commit bumps both together and adds an entry at the top of CHANGELOG.
-const VERSION = "0.14.0";
+const VERSION = "0.15.0";
 
 const CHANGELOG = [
+  {
+    version: "0.15.0",
+    date: "2026-12-15",
+    changes: [
+      "Archive is the server's archive folder: the tab shows what that IMAP folder holds, archived from MailChat, the webmail or the phone. On Gmail, it is All Mail without the Inbox, Sent and drafts",
+      "A mail that leaves the Inbox on another device leaves the list. It used to be shown as archived, whatever had happened to it",
+      "Archived mail stays after a relaunch",
+      "⌘ + scroll opens the next or previous mail, from anywhere in the mail. Plain scrolling only reads: reaching the end no longer changes mail",
+      "Each mail opens at its top, and the reader has no scroll bar",
+    ],
+  },
   {
     version: "0.14.0",
     date: "2026-12-15",

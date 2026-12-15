@@ -2,7 +2,8 @@
 //!
 //! - Swipe left: Archive (the green band shows on the right).
 //! - Swipe right: Spam (the red band shows on the left).
-//! - Scroll on past the end of the message: the next one. Past the top: the previous one.
+//! - ⌘ + scroll down: the next message. ⌘ + scroll up: the previous one. From anywhere in the
+//!   message: plain scrolling only reads, it never changes message.
 //!
 //! On the trackpad nothing depends on time: macOS says when the fingers touch, move, rest and
 //! lift, and when the momentum starts. The action goes when the fingers lift past the threshold;
@@ -37,6 +38,7 @@ pub struct Ev {
     mom: u64,
     precise: bool,
     shift: bool,
+    cmd: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -86,8 +88,6 @@ pub struct Swipe {
     raw: f32,
     over: f32,
     pull: i32,
-    started_bottom: bool,
-    started_top: bool,
     wheel_active: bool,
     wheel_last: f64,
     zone: Zone,
@@ -127,8 +127,6 @@ impl Swipe {
             raw: 0.0,
             over: 0.0,
             pull: 0,
-            started_bottom: false,
-            started_top: false,
             wheel_active: false,
             wheel_last: 0.0,
             zone: Zone::None,
@@ -258,8 +256,6 @@ impl Swipe {
 
     fn begin(&mut self) {
         self.axis = Axis::None;
-        self.started_bottom = self.at_bottom;
-        self.started_top = self.at_top;
     }
 
     fn feed_h(&mut self, h: f32) {
@@ -280,12 +276,12 @@ impl Swipe {
         }
     }
 
-    /// `v` > 0: reading further down.
-    fn feed_v(&mut self, v: f32, can_next: bool, can_prev: bool) {
-        if self.pull == 0 {
-            if self.started_bottom && v > 0.0 && can_next {
+    /// `v` > 0: further down. Only ⌘ + scroll changes message; plain scrolling reads.
+    fn feed_v(&mut self, v: f32, cmd: bool, can_next: bool, can_prev: bool) {
+        if self.pull == 0 && cmd {
+            if v > 0.0 && can_next {
                 self.pull = 1;
-            } else if self.started_top && v < 0.0 && can_prev {
+            } else if v < 0.0 && can_prev {
                 self.pull = -1;
             }
         }
@@ -344,7 +340,7 @@ impl Swipe {
                     }
                     match self.axis {
                         Axis::H => self.feed_h(e.dx),
-                        Axis::V => self.feed_v(-e.dy, can_next, can_prev),
+                        Axis::V => self.feed_v(-e.dy, e.cmd, can_next, can_prev),
                         Axis::None => {}
                     }
                 }
@@ -379,7 +375,7 @@ impl Swipe {
             self.wheel_last = now;
             match self.axis {
                 Axis::H => self.feed_h(h),
-                Axis::V => self.feed_v(-v, can_next, can_prev),
+                Axis::V => self.feed_v(-v, e.cmd, can_next, can_prev),
                 Axis::None => {}
             }
             None
@@ -474,7 +470,8 @@ mod mac {
     /// screen it keeps a copy, and it keeps sideways gestures to itself: the text under the
     /// card must not slide too.
     pub fn install(q: Arc<Mutex<Vec<Ev>>>, active: Arc<AtomicBool>, ctx: eframe::egui::Context) -> Option<Retained<AnyObject>> {
-        // 0: not decided, 1: sideways, 2: up and down. Momentum keeps the last gesture's.
+        // 0: not decided, 1: sideways, 2: up and down, 3: ⌘ + up and down (changes message,
+        // so the text must not scroll). Momentum keeps the last gesture's.
         let lock = Cell::new(0u8);
         let block = RcBlock::new(move |ev: NonNull<NSEvent>| -> *mut NSEvent {
             let e = unsafe { ev.as_ref() };
@@ -485,6 +482,7 @@ mod mac {
                 mom: e.momentumPhase().0 as u64,
                 precise: e.hasPreciseScrollingDeltas(),
                 shift: e.modifierFlags().contains(NSEventModifierFlags::Shift),
+                cmd: e.modifierFlags().contains(NSEventModifierFlags::Command),
             };
             let on = active.load(Ordering::Relaxed);
             let swallow = if item.phase != 0 || item.mom != 0 {
@@ -492,11 +490,11 @@ mod mac {
                     lock.set(0);
                 }
                 if item.phase == P_CHANGED && lock.get() == 0 && (item.dx != 0.0 || item.dy != 0.0) {
-                    lock.set(if item.dx.abs() > item.dy.abs() { 1 } else { 2 });
+                    lock.set(if item.dx.abs() > item.dy.abs() { 1 } else if item.cmd { 3 } else { 2 });
                 }
-                on && lock.get() == 1
+                on && (lock.get() == 1 || lock.get() == 3)
             } else {
-                on && (item.shift || item.dx.abs() > item.dy.abs())
+                on && (item.shift || item.cmd || item.dx.abs() > item.dy.abs())
             };
             if on {
                 if let Ok(mut v) = q.lock() {
