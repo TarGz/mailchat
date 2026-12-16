@@ -12,6 +12,9 @@ This file tracks feature requests in the repo. Keep it up to date so any agent w
 
 ## Open
 
+### Touch ID au lieu des mots de passe
+Ne plus taper le mot de passe du trousseau à chaque mise à jour : Touch ID à la place.
+
 ## Notes for the agent
 
 - Check this file before starting any task involving the affected areas.

@@ -37,6 +37,8 @@ pub enum Icon {
     Close,
     Send,
     ArchiveX,
+    Gear,
+    Search,
 }
 
 fn arc(c: Pos2, r: f32, a0: f32, a1: f32) -> Vec<Pos2> {
@@ -281,6 +283,30 @@ pub fn draw(p: &Painter, r: Rect, icon: Icon, c: Color32) {
         Icon::Close => {
             l(m + vec2(-h * 0.5, -h * 0.5), m + vec2(h * 0.5, h * 0.5));
             l(m + vec2(-h * 0.5, h * 0.5), m + vec2(h * 0.5, -h * 0.5));
+        }
+        Icon::Gear => {
+            // Seven flat-topped teeth with sloped sides on a ring, and the hole in the middle.
+            let (inner, outer, n) = (h * 0.66, h * 0.92, 7);
+            let step = std::f32::consts::TAU / n as f32;
+            let mut pts = Vec::new();
+            for i in 0..n {
+                let a = i as f32 * step - std::f32::consts::FRAC_PI_2;
+                let at = |ang: f32, r: f32| m + vec2(ang.cos() * r, ang.sin() * r);
+                pts.push(at(a - step * 0.27, inner));
+                pts.push(at(a - step * 0.16, outer));
+                pts.push(at(a + step * 0.16, outer));
+                pts.push(at(a + step * 0.27, inner));
+                for k in 1..4 {
+                    pts.push(at(a + step * (0.27 + 0.46 * k as f32 / 4.0), inner));
+                }
+            }
+            p.add(Shape::closed_line(pts, s));
+            p.circle_stroke(m, h * 0.3, s);
+        }
+        Icon::Search => {
+            let c0 = m + vec2(-h * 0.15, -h * 0.15);
+            p.circle_stroke(c0, h * 0.55, s);
+            l(c0 + vec2(h * 0.4, h * 0.4), m + vec2(h * 0.8, h * 0.8));
         }
         Icon::Plus => {
             l(m + vec2(-h * 0.6, 0.0), m + vec2(h * 0.6, 0.0));

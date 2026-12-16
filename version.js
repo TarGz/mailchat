@@ -1,8 +1,21 @@
 // MailChat version. Must match `version` in app/Cargo.toml, which the binary reads.
 // Every commit bumps both together and adds an entry at the top of CHANGELOG.
-const VERSION = "0.15.0";
+const VERSION = "0.16.0";
 
 const CHANGELOG = [
+  {
+    version: "0.16.0",
+    date: "2026-12-16",
+    changes: [
+      "A signature per account (Settings → Accounts), edited visually: bold (⌘B) and links (⌘K). Sent as an HTML part with a plain-text twin",
+      "Add to to-do: the ✓ button in the reader, or T, sends the mail to Reminders or to OpenTodo (Settings → To-do), with sender, date, links and an excerpt",
+      "The reader's ··· menu redrawn as a macOS menu, with shortcuts",
+      "Main page redesign: big search field, gear for Settings, icon tabs with unread counts, a tools bar (unread only, mark all read, sync state, refresh, compact)",
+      "Each mail shows its account by a soft wash of the account's colour and a fading outline; the colour is set per account in Settings → Accounts",
+      "Sender pictures: the person's Gravatar photo, or else the logo of the sender's website, kept on the Mac for two weeks. Shared mail providers never give their logo",
+      "Mail lists rounded like the tab bar: the first row rounded on top, the last on the bottom, straight rows between",
+    ],
+  },
   {
     version: "0.15.0",
     date: "2026-12-15",

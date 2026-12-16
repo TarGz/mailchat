@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>MailChat · corners</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #DDD; font-family: -apple-system, "Inter", Helvetica, sans-serif; color: #1D1D1F; }
+  .wrap { max-width: 1000px; margin: 24px auto 60px; }
+  h1 { font-size: 20px; margin: 0 0 6px; }
+  p { margin: 0 0 14px; font-size: 14px; line-height: 1.5; }
+  .controls { display: grid; grid-template-columns: 190px 1fr; gap: 12px 14px; align-items: center; background: #fff; border-radius: 12px; padding: 16px 20px; font-size: 14px; margin-bottom: 18px; }
+  .opts { display: flex; gap: 8px; flex-wrap: wrap; }
+  .opts button { border: 1px solid #bbb; background: #fff; border-radius: 8px; padding: 6px 12px; font: inherit; cursor: pointer; }
+  .opts button.on { background: #1C1C1E; color: #fff; border-color: #1C1C1E; }
+  .note { font-size: 12.5px; color: #666; grid-column: 2; margin-top: -6px; }
+  .window { background: #F5F4F0; border-radius: 12px; padding: 24px 32px; box-shadow: 0 20px 60px rgba(0,0,0,.18); }
+  .bar { display: flex; gap: 12px; margin-bottom: 18px; }
+  .shape { position: relative; }
+  .shape > svg.bg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+  .shape > .in { position: relative; }
+  .tabs .in, .tools .in { display: flex; gap: 2px; padding: 4px; }
+  .tab { height: 32px; padding: 0 12px; display: flex; align-items: center; gap: 6px; font-size: 14px; cursor: pointer; }
+  .tab.sel { color: #fff; font-weight: 600; }
+  .tab .n { font-size: 11px; background: #EFEEEA; border-radius: 9px; padding: 1px 6px; min-width: 18px; text-align: center; color: #1D1D1F; font-weight: 400; }
+  .tab.sel .n { background: #fff; color: #1C1C1E; }
+  svg.i { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+  .list .in { padding: 6px 0; }
+  .mail { height: 44px; margin: 2px 8px; display: flex; align-items: center; gap: 12px; padding: 0 14px; cursor: default; }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: #3455D8; flex: none; }
+  .dot.off { background: transparent; }
+  .av { width: 27px; height: 27px; flex: none; position: relative; }
+  .av svg { position: absolute; inset: 0; overflow: visible; }
+  .sender { width: 160px; flex: none; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .unread .sender, .unread .subj { font-weight: 600; }
+  .text { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 14px; }
+  .snip { color: #6E6E73; font-size: 13px; margin-left: 8px; font-weight: 400; }
+  .time { font-size: 13px; color: #6E6E73; flex: none; }
+  .label { font-size: 12px; color: #555; margin: 18px 0 6px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Corners: one rule for the tab bar, the mail rows and the logos</h1>
+  <p>Hover a mail row to see its hover shape. Pick a row shape and a curve, then tell me the two names; the app gets exactly that. The radius of every box inside another one is worked out from it (inner = outer − gap), so the curves stay parallel.</p>
+  <div class="controls">
+    <span>Mail row shape</span>
+    <div class="opts" id="row">
+      <button data-v="grouped" class="on">Grouped: ends rounded, middle straight (app now)</button>
+      <button data-v="pill">Pill, like the tabs</button>
+      <button data-v="16">Radius 16, like the tab pills</button>
+      <button data-v="10">Radius 10 each</button>
+    </div>
+    <span>Curve</span>
+    <div class="opts" id="curve">
+      <button data-v="smooth">Continuous (Apple-style)</button>
+      <button data-v="circle" class="on">Circle (classic, app now)</button>
+    </div>
+    <span class="note">The list card around the rows follows: its radius = row radius + the 8 px gap, as the tab bar is 16 + 4.</span>
+  </div>
+
+  <div class="window">
+    <div class="bar">
+      <div class="shape tabs" id="tabs"><svg class="bg"></svg><div class="in">
+        <div class="tab sel shape" data-r="pill"><svg class="bg"></svg><span class="in" style="display:flex;align-items:center;gap:6px"><svg class="i" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.3"/><path d="M8 4.5V8l2.4 1.6"/></svg>Today <span class="n">5</span></span></div>
+        <div class="tab"><svg class="i" viewBox="0 0 16 16"><path d="M4 2.5h8v11L8 10.5l-4 3z"/></svg><span class="n">4</span></div>
+        <div class="tab"><svg class="i" viewBox="0 0 16 16"><rect x="2" y="3.5" width="12" height="9" rx="1.5"/><path d="M2 6.5h12"/></svg><span class="n">1</span></div>
+        <div class="tab"><svg class="i" viewBox="0 0 16 16"><path d="M4 2h5.5L12 4.5V14H4z"/><path d="M6 8h4M6 10.5h4"/></svg><span class="n">171</span></div>
+        <div class="tab"><svg class="i" viewBox="0 0 16 16"><path d="M8 2l1.8 3.8 4.1.5-3 2.8.8 4.1L8 11.2 4.3 13.2l.8-4.1-3-2.8 4.1-.5z"/></svg></div>
+      </div></div>
+    </div>
+    <div class="shape list" id="list"><svg class="bg"></svg><div class="in" id="rows"></div></div>
+  </div>
+</div>
+<script>
+const ACC = { targz: [224, 138, 58], terraz: [47, 111, 235] };
+const mails = [
+  { u: 1, s: "Google Search Console", t: "Reminder: Your feedback needed", n: "Help us improve", h: "1:40 PM", a: "targz", logo: "google" },
+  { u: 1, s: "The Rundown AI", t: "Google gives music its own Nano Banana", n: "Read online", h: "12:09 PM", a: "terraz", logo: "rundown" },
+  { u: 1, s: "Open Food Facts", t: "A little Christmas magic: thank you!", n: "Read online", h: "11:30 AM", a: "terraz", logo: "off" },
+  { u: 0, s: "Lola Gea Perez", t: "Planning de janvier", n: "On se cale un point ?", h: "Yesterday", a: "targz", photo: "#C07A66" },
+];
+let rowShape = "grouped", curve = "circle";
+
+// A rounded rectangle path. Continuous corners: a quarter superellipse (n = 4.5) that reaches
+// 1.6 × r along each edge — the same curve the app draws (shape.rs).
+function path(w, h, r, rb = r) {
+  const rt = r;
+  if (curve === "circle") {
+    const a = Math.min(rt, w / 2, h / 2), b = Math.min(rb, w / 2, h / 2);
+    return `M0 ${a}A${a} ${a} 0 0 1 ${a} 0H${w - a}A${a} ${a} 0 0 1 ${w} ${a}V${h - b}A${b} ${b} 0 0 1 ${w - b} ${h}H${b}A${b} ${b} 0 0 1 0 ${h - b}Z`;
+  }
+  const s = Math.min(rt * 1.6, w / 2, h / 2), sb = Math.min(rb * 1.6, w / 2, h / 2), N = 4.5, steps = 16, pts = [];
+  const c = (t, s) => { const a = t * Math.PI / 2; return [s * Math.pow(Math.max(Math.cos(a), 0), 2 / N), s * Math.pow(Math.max(Math.sin(a), 0), 2 / N)]; };
+  for (let i = 0; i <= steps; i++) { const [x, y] = c(i / steps, s); pts.push([s - x, s - y]); }
+  for (let i = steps; i >= 0; i--) { const [x, y] = c(i / steps, s); pts.push([w - s + x, s - y]); }
+  for (let i = 0; i <= steps; i++) { const [x, y] = c(i / steps, sb); pts.push([w - sb + x, h - sb + y]); }
+  for (let i = steps; i >= 0; i--) { const [x, y] = c(i / steps, sb); pts.push([sb - x, h - sb + y]); }
+  return "M" + pts.map(p => p.map(v => v.toFixed(2)).join(" ")).join("L") + "Z";
+}
+const rowR = h => rowShape === "pill" ? h / 2 : rowShape === "grouped" ? 10 : +rowShape;
+// Grouped: only the first row's top corners and the last row's bottom corners are rounded.
+const rowRadii = (h, i, n) => rowShape === "grouped" ? [i === 0 ? 10 : 0, i === n - 1 ? 10 : 0] : [rowR(h), rowR(h)];
+
+function paint(el, r, fill, extra = "", rb = r) {
+  const svg = el.querySelector(":scope > svg.bg"), w = el.offsetWidth, h = el.offsetHeight;
+  svg.setAttribute("viewBox", `0 0 ${w} ${h}`);
+  svg.innerHTML = extra.replace(/PATH/g, path(w, h, r, rb)) + `<path d="${path(w, h, r, rb)}" fill="${fill}"/>`;
+}
+function logo(kind, size) {
+  const r = size / 2, rad = r * 0.5, id = "c" + Math.random().toString(36).slice(2);
+  const tile = path(size, size, rad);
+  if (kind === "google") {
+    const inset = Math.round(r * 0.2), inner = size - 2 * inset;
+    return `<svg width="${size}" height="${size}" viewBox="0 0 ${size} ${size}"><path d="${tile}" fill="#fff" stroke="rgba(0,0,0,.08)"/>
+      <g transform="translate(${inset} ${inset}) scale(${inner / 24})"><path d="M21.6 12.2c0-.7-.1-1.3-.2-2H12v3.8h5.4a4.6 4.6 0 0 1-2 3v2.5h3.2c1.9-1.7 3-4.3 3-7.3z" fill="#4285F4"/><path d="M12 22c2.7 0 5-.9 6.6-2.4l-3.2-2.5c-.9.6-2 1-3.4 1-2.6 0-4.8-1.8-5.6-4.1H3.1v2.6A10 10 0 0 0 12 22z" fill="#34A853"/><path d="M6.4 14a6 6 0 0 1 0-3.9V7.5H3.1a10 10 0 0 0 0 9z" fill="#FBBC05"/><path d="M12 6c1.5 0 2.8.5 3.8 1.5l2.9-2.9A10 10 0 0 0 3.1 7.5l3.3 2.6C7.2 7.8 9.4 6 12 6z" fill="#EA4335"/></g></svg>`;
+  }
+  const bg = kind === "rundown" ? "#111" : "#fff", fg = kind === "rundown" ? "#fff" : "#1C1C1E";
+  const mark = kind === "rundown" ? `<text x="50%" y="56%" text-anchor="middle" dominant-baseline="middle" font-size="${size * 0.5}" font-weight="800" fill="${fg}">R</text>`
+    : `<circle cx="${r}" cy="${r}" r="${r * 0.62}" fill="none" stroke="#1C1C1E" stroke-width="1.6"/><rect x="${r * 0.6}" y="${r * 0.75}" width="${r * 0.22}" height="${r * 0.6}" fill="#E5483D"/><rect x="${r * 0.9}" y="${r * 0.6}" width="${r * 0.22}" height="${r * 0.75}" fill="#3AA845"/><rect x="${r * 1.2}" y="${r * 0.85}" width="${r * 0.22}" height="${r * 0.5}" fill="#F2B33D"/>`;
+  return `<svg width="${size}" height="${size}" viewBox="0 0 ${size} ${size}"><clipPath id="${id}"><path d="${tile}"/></clipPath><g clip-path="url(#${id})"><rect width="${size}" height="${size}" fill="${bg}"/>${mark}</g><path d="${path(size - 1, size - 1, rad)}" transform="translate(.5 .5)" fill="none" stroke="rgba(0,0,0,.08)"/></svg>`;
+}
+function render() {
+  document.getElementById("rows").innerHTML = mails.map((m, i) => `<div class="mail shape ${m.u ? "unread" : ""}" data-i="${i}"><svg class="bg"></svg>
+      <div class="in" style="display:contents"></div><span class="dot ${m.u ? "" : "off"}" style="position:relative"></span>
+      <span class="av">${m.logo ? logo(m.logo, 27) : `<svg width="27" height="27"><circle cx="13.5" cy="13.5" r="13.5" fill="${m.photo}"/><text x="50%" y="55%" text-anchor="middle" dominant-baseline="middle" fill="#fff" font-size="13">L</text></svg>`}</span>
+      <span class="sender" style="position:relative">${m.s}</span><span class="text" style="position:relative"><span class="subj">${m.t}</span><span class="snip">${m.n}</span></span><span class="time" style="position:relative">${m.h}</span></div>`).join("");
+  layout();
+}
+function layout() {
+  const h = 44, rr = rowR(h);
+  paint(document.getElementById("tabs"), 20, "#fff");
+  paint(document.querySelector(".tab.sel"), 16, "#1C1C1E");
+  paint(document.getElementById("list"), Math.min(rr + 8, 30), "#fff");
+  document.querySelectorAll(".mail").forEach(el => {
+    const m = mails[+el.dataset.i], [cr, cg, cb] = ACC[m.a], id = "g" + el.dataset.i, lid = "l" + el.dataset.i;
+    const defs = `<defs><linearGradient id="${id}" gradientUnits="userSpaceOnUse" x1="0" x2="130" y1="0" y2="0">
+        <stop offset="0" stop-color="rgb(${cr},${cg},${cb})" stop-opacity=".045"/><stop offset=".3" stop-color="rgb(${cr},${cg},${cb})" stop-opacity=".028"/><stop offset=".65" stop-color="rgb(${cr},${cg},${cb})" stop-opacity=".011"/><stop offset="1" stop-color="rgb(${cr},${cg},${cb})" stop-opacity="0"/></linearGradient>
+        <linearGradient id="${lid}" gradientUnits="userSpaceOnUse" x1="0" x2="169" y1="0" y2="0"><stop offset="0" stop-color="rgb(${cr},${cg},${cb})" stop-opacity=".10"/><stop offset=".46" stop-color="rgb(${cr},${cg},${cb})" stop-opacity=".04"/><stop offset="1" stop-color="rgb(${cr},${cg},${cb})" stop-opacity="0"/></linearGradient></defs>`;
+    const hover = el.matches(":hover") ? `<path d="PATH" fill="#F0EFEC"/>` : "";
+    const [rt, rb] = rowRadii(h, +el.dataset.i, mails.length);
+    paint(el, rt, `url(#${id})`, defs + hover, rb);
+    el.querySelector("svg.bg").insertAdjacentHTML("beforeend", `<path d="${path(el.offsetWidth - 1, el.offsetHeight - 1, rt, rb)}" transform="translate(.5 .5)" fill="none" stroke="url(#${lid})"/>`);
+  });
+}
+document.addEventListener("mouseover", e => { if (e.target.closest(".mail")) layout(); });
+document.addEventListener("mouseout", e => { if (e.target.closest(".mail")) setTimeout(layout); });
+for (const [gid, set] of [["row", v => rowShape = v], ["curve", v => curve = v]]) {
+  document.querySelectorAll(`#${gid} button`).forEach(b => b.onclick = () => {
+    document.querySelectorAll(`#${gid} button`).forEach(x => x.classList.remove("on"));
+    b.classList.add("on"); set(b.dataset.v); render();
+  });
+}
+window.onresize = layout;
+render();
+</script>
+</body>
+</html>

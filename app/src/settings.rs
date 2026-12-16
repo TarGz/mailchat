@@ -12,6 +12,7 @@ pub enum SettingsPage {
     Blocked,
     License,
     Appearance,
+    Todo,
 }
 
 #[derive(Clone)]
@@ -39,7 +40,7 @@ pub struct AddForm {
     pub smtp_port: String,
 }
 
-const ACCOUNT_COLORS: [Color32; 5] = [
+pub const ACCOUNT_COLORS: [Color32; 5] = [
     Color32::from_rgb(0x2F, 0x6F, 0xEB),
     Color32::from_rgb(0xE0, 0x8A, 0x3A),
     Color32::from_rgb(0x3E, 0x9E, 0x5E),
@@ -51,7 +52,7 @@ pub fn account_from_cfg(i: usize, a: &ImapAccount) -> Account {
     Account {
         alias: if a.name.trim().is_empty() { a.email.clone() } else { a.name.clone() },
         address: a.email.clone(),
-        color: ACCOUNT_COLORS[i % ACCOUNT_COLORS.len()],
+        color: ACCOUNT_COLORS[a.color.unwrap_or(i) % ACCOUNT_COLORS.len()],
     }
 }
 
@@ -266,6 +267,24 @@ impl App {
             (Color32::from_rgb(0xE0, 0x9A, 0x2A), "Checking mail servers".into())
         } else {
             (pal.green, "All accounts up to date".into())
+        }
+    }
+
+    /// The sync state in a few words, beside the tabs.
+    pub(super) fn sync_label(&self) -> String {
+        if !self.real_mode() {
+            return "Sample mail".into();
+        }
+        let st: Vec<&AcctStatus> = self.cfg.accounts.iter().filter_map(|a| self.acct_status.get(&a.email)).collect();
+        if st.iter().any(|s| matches!(s, AcctStatus::Error(_) | AcctStatus::NeedsPassword)) {
+            "Needs attention".into()
+        } else if st.iter().any(|s| matches!(s, AcctStatus::Syncing)) {
+            "Syncing…".into()
+        } else {
+            match st.iter().filter_map(|s| if let AcctStatus::Ok { at, .. } = s { Some(*at) } else { None }).max() {
+                Some(at) => format!("Synced {}", fmt_time(at)),
+                None => "Not synced yet".into(),
+            }
         }
     }
 
@@ -515,7 +534,7 @@ impl App {
         }
         f.testing = true;
         f.email = email.clone();
-        let acc = ImapAccount { email, name: f.name.trim().to_string(), host, port, username, smtp_host: f.smtp_host.trim().to_string(), smtp_port: f.smtp_port.trim().parse().unwrap_or(465) };
+        let acc = ImapAccount { email, name: f.name.trim().to_string(), host, port, username, smtp_host: f.smtp_host.trim().to_string(), smtp_port: f.smtp_port.trim().parse().unwrap_or(465), signature: String::new(), color: None };
         sync::start(acc, f.password.clone(), self.cfg.sync, true, Default::default(), Default::default(), Default::default(), self.sync_tx.clone(), ctx.clone());
     }
 
@@ -530,7 +549,7 @@ impl App {
             return;
         }
         let username = if f.username.trim().is_empty() { f.email.clone() } else { f.username.trim().to_string() };
-        let acc = ImapAccount { email: f.email.clone(), name: f.name.trim().to_string(), host: f.host.trim().to_string(), port: f.port.trim().parse().unwrap_or(993), username, smtp_host: f.smtp_host.trim().to_string(), smtp_port: f.smtp_port.trim().parse().unwrap_or(465) };
+        let acc = ImapAccount { email: f.email.clone(), name: f.name.trim().to_string(), host: f.host.trim().to_string(), port: f.port.trim().parse().unwrap_or(993), username, smtp_host: f.smtp_host.trim().to_string(), smtp_port: f.smtp_port.trim().parse().unwrap_or(465), signature: String::new(), color: None };
         self.close_results();
         self.forget_views();
         if !self.real_mode() {
@@ -671,7 +690,7 @@ impl App {
             (SettingsPage::Memory, Icon::Card, "Memory"),
             (SettingsPage::Blocked, Icon::Ban, "Blocked Senders"),
         ];
-        let items_app = [(SettingsPage::License, Icon::Key, "About"), (SettingsPage::Appearance, Icon::Palette, "Appearance")];
+        let items_app = [(SettingsPage::License, Icon::Key, "About"), (SettingsPage::Appearance, Icon::Palette, "Appearance"), (SettingsPage::Todo, Icon::CheckCircle, "To-do")];
         group(ui, "Mail");
         for (page, icon, name) in items_mail {
             self.nav_item(ui, page, icon, name);
@@ -709,6 +728,7 @@ impl App {
             SettingsPage::Blocked => self.page_blocked(ui, t),
             SettingsPage::License => self.page_license(ui, ctx, now),
             SettingsPage::Appearance => self.page_appearance(ui, t),
+            SettingsPage::Todo => self.page_todo(ui, t),
         }
     }
 
@@ -822,6 +842,8 @@ impl App {
         let mut save_pw: Option<usize> = None;
         let mut save_smtp: Option<usize> = None;
         let mut cancel_smtp = false;
+        let mut save_signature = false;
+        let mut save_color = false;
         for ai in 0..self.cfg.accounts.len() {
             let acc = self.cfg.accounts[ai].clone();
             let color = self.accounts.get(ai).map(|a| a.color).unwrap_or(pal.blue);
@@ -877,6 +899,136 @@ impl App {
                         }
                     });
                 });
+                // Colour: the soft band on the left of this account's mail in the list.
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.add_space(44.0);
+                    ui.label(RichText::new("Colour").size(12.5).color(pal.muted));
+                    ui.add_space(6.0);
+                    let current = acc.color.unwrap_or(ai) % ACCOUNT_COLORS.len();
+                    for (ci, &c) in ACCOUNT_COLORS.iter().enumerate() {
+                        let (r, resp) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::click());
+                        let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                        ui.painter().circle_filled(r.center(), 9.0, c);
+                        if ci == current {
+                            ui.painter().circle_stroke(r.center(), 12.0, Stroke::new(2.0, pal.ink));
+                        }
+                        if resp.clicked() && ci != current {
+                            self.cfg.accounts[ai].color = Some(ci);
+                            if let Some(a) = self.accounts.get_mut(ai) {
+                                a.color = c;
+                            }
+                            save_color = true;
+                        }
+                    }
+                });
+                // Signature: typed here, added under every mail sent from this account.
+                ui.add_space(8.0);
+                ui.horizontal_top(|ui| {
+                    ui.add_space(44.0);
+                    ui.vertical(|ui| {
+                        let width = ui.available_width().min(460.0);
+                        let sig_id = egui::Id::new(("signature", ai));
+                        let link_id = egui::Id::new(("signature_link", ai));
+                        // You edit the signature as it looks; it is kept as HTML (bold, links).
+                        let stored = self.cfg.accounts[ai].signature.clone();
+                        let mut doc = match self.sig_docs.get(&ai) {
+                            Some(d) if crate::sigedit::to_html(d) == stored => d.clone(),
+                            _ => crate::sigedit::parse(&stored),
+                        };
+                        let mut action = None;
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("Signature").size(12.5).color(pal.muted));
+                            ui.add_space(8.0);
+                            if ui.small_button(RichText::new("B").strong()).on_hover_text("Bold (⌘B)").clicked() {
+                                action = Some(SigEdit::Bold);
+                            }
+                            if ui.small_button("Link").on_hover_text("Link (⌘K): select the words first").clicked() {
+                                action = Some(SigEdit::Link);
+                            }
+                        });
+                        let old = doc.text.clone();
+                        let (ink, link_c) = (pal.ink, pal.link);
+                        let dot = 1.0 / ui.ctx().pixels_per_point();
+                        let shift = (14.5 * 0.03 / dot).round().max(1.0) * dot;
+                        let look = doc.clone();
+                        let mut layouter = |ui: &Ui, text: &str, wrap: f32| {
+                            let j = crate::sigedit::job(text, &look, wrap, 14.5, ink, link_c, shift, false);
+                            ui.fonts(|f| f.layout_job(j))
+                        };
+                        let out = egui::TextEdit::multiline(&mut doc.text)
+                            .id(sig_id)
+                            .desired_rows(3)
+                            .desired_width(width)
+                            .hint_text("Added under every mail you send from this account")
+                            .layouter(&mut layouter)
+                            .show(ui);
+                        if doc.text != old {
+                            crate::sigedit::follow_edit(&mut doc, &old);
+                        }
+                        // The typeface has no bold: bold letters are drawn a second time, a hair to the right.
+                        if !doc.bold.is_empty() {
+                            let j = crate::sigedit::job(&doc.text, &doc, out.galley.job.wrap.max_width, 14.5, ink, link_c, shift, true);
+                            let g = ui.fonts(|f| f.layout_job(j));
+                            ui.painter_at(out.response.rect).galley(out.galley_pos + vec2(shift, 0.0), g, ink);
+                        }
+                        if out.response.has_focus() {
+                            if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::B)) {
+                                action = Some(SigEdit::Bold);
+                            }
+                            if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::K)) {
+                                action = Some(SigEdit::Link);
+                            }
+                        }
+                        let sel = out.cursor_range.map(|r| r.as_sorted_char_range()).or_else(|| {
+                            egui::text_edit::TextEditState::load(ui.ctx(), sig_id).and_then(|st| st.cursor.char_range()).map(|r| {
+                                let (a, b) = (r.primary.index, r.secondary.index);
+                                a.min(b)..a.max(b)
+                            })
+                        });
+                        let mut focus_link = false;
+                        if let (Some(kind), Some(r)) = (action, sel.clone()) {
+                            match kind {
+                                SigEdit::Bold => crate::sigedit::toggle_bold(&mut doc, r.start, r.end),
+                                SigEdit::Link => {
+                                    if r.start < r.end {
+                                        crate::sigedit::add_link(&mut doc, r.start, r.end);
+                                        focus_link = true;
+                                    } else {
+                                        self.toast(t, "Select the words to link first", None);
+                                    }
+                                }
+                            }
+                            save_signature = true;
+                        }
+                        if out.response.lost_focus() {
+                            save_signature = true;
+                        }
+                        // The caret in a link: its address, to change or take off.
+                        if let Some(li) = sel.and_then(|r| crate::sigedit::link_at(&doc, r.start, r.end)) {
+                            ui.add_space(4.0);
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new("Link to").size(12.5).color(pal.muted));
+                                let f = ui.add(egui::TextEdit::singleline(&mut doc.links[li].2).id(link_id).desired_width((width - 130.0).max(120.0)));
+                                if focus_link {
+                                    f.request_focus();
+                                }
+                                if f.lost_focus() {
+                                    save_signature = true;
+                                }
+                                if ui.small_button("Remove link").clicked() {
+                                    doc.links.remove(li);
+                                    save_signature = true;
+                                }
+                            });
+                        }
+                        let html = crate::sigedit::to_html(&doc);
+                        if html != stored {
+                            self.cfg.accounts[ai].signature = html;
+                        }
+                        self.sig_docs.insert(ai, doc);
+                    });
+                });
                 if confirming {
                     ui.add_space(6.0);
                     ui.label(RichText::new("This removes the account from MailChat on all your Macs (the settings are shared through iCloud), and its password and mail from this Mac. Nothing is deleted on the server.").size(12.5).color(pal.muted));
@@ -919,6 +1071,17 @@ impl App {
         }
         if cancel_smtp {
             self.smtp_edit = None;
+        }
+        if save_color {
+            if let Err(e) = self.save_cfg() {
+                self.toast(t, format!("Colour not saved: {e}"), None);
+            }
+        }
+        if save_signature {
+            match self.save_cfg() {
+                Ok(()) => self.toast(t, "Signature saved", None),
+                Err(e) => self.toast(t, format!("Signature not saved: {e}"), None),
+            }
         }
         if let (Some(ai), Some((_, host, port))) = (save_smtp, self.smtp_edit.take()) {
             if let Some(a) = self.cfg.accounts.get_mut(ai) {
@@ -1452,6 +1615,95 @@ impl App {
     }
 }
 
+impl App {
+    fn page_todo(&mut self, ui: &mut Ui, t: f64) {
+        let pal = self.pal();
+        self.page_header(ui, Icon::CheckCircle, "To-do", "Where Add to todo (T, or the check button under a mail) sends the mail.");
+        let before = self.cfg.todo.clone();
+        let mut target = before.target;
+        let mut save = false;
+        card(pal, ui, |ui| {
+            self.row(ui, Icon::CheckCircle, "Send to", "The mail's subject becomes the task, its sender and date the note.", |ui| {
+                egui::ComboBox::from_id_salt("todo_target").width(170.0).selected_text(todo_label(target)).show_ui(ui, |ui| {
+                    for x in [sync::TodoTarget::Reminders, sync::TodoTarget::OpenTodo] {
+                        ui.selectable_value(&mut target, x, todo_label(x));
+                    }
+                });
+            });
+        });
+        if target != before.target {
+            self.cfg.todo.target = target;
+            save = true;
+        }
+        if target == sync::TodoTarget::OpenTodo {
+            self.section(ui, "OpenTodo");
+            let mut save_token = false;
+            card(pal, ui, |ui| {
+                ui.label(RichText::new("Server address").size(13.5).color(pal.muted));
+                let r = ui.add(egui::TextEdit::singleline(&mut self.cfg.todo.opentodo_url).hint_text("https://todo.example.com").desired_width(360.0));
+                if r.changed() {
+                    self.todo_token_saved = None;
+                }
+                // Saved when the field is left: comparing with the start of the frame would never
+                // see a change, since every keystroke is already in the settings.
+                if r.lost_focus() {
+                    let url = self.cfg.todo.opentodo_url.trim().trim_end_matches('/').to_string();
+                    self.cfg.todo.opentodo_url = if url.is_empty() || url.contains("://") { url } else { format!("https://{url}") };
+                    self.todo_token_saved = None;
+                    save = true;
+                }
+                ui.add_space(10.0);
+                ui.label(RichText::new("Token").size(13.5).color(pal.muted));
+                // Looked up once, not every frame: each look reads the keychain.
+                let saved = *self.todo_token_saved.get_or_insert_with(|| crate::todo::has_token(&self.cfg.todo.opentodo_url));
+                if saved {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Saved on this Mac").size(13.5).color(pal.green));
+                        if ui.add(egui::Label::new(RichText::new("Replace").size(13.5).color(pal.blue)).sense(Sense::click())).clicked() {
+                            self.todo_token_saved = Some(false);
+                        }
+                    });
+                } else {
+                    ui.horizontal(|ui| {
+                        ui.add(egui::TextEdit::singleline(&mut self.todo_token).password(true).hint_text("ot_…").desired_width(280.0));
+                        if !self.todo_token.trim().is_empty() && ui.button("Save token").clicked() {
+                            save_token = true;
+                        }
+                    });
+                }
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new("Create it in OpenTodo: Settings → Integrations → API tokens → New token. The token stays in this Mac's keychain; paste it once on each Mac.")
+                        .size(12.5)
+                        .color(pal.muted),
+                );
+            });
+            if save_token {
+                match crate::todo::save_token(&self.cfg.todo.opentodo_url, &self.todo_token) {
+                    Ok(()) => {
+                        self.todo_token.clear();
+                        self.todo_token_saved = Some(true);
+                        self.toast(t, "OpenTodo token saved on this Mac", None);
+                    }
+                    Err(e) => self.toast(t, format!("Token not saved: {e}"), None),
+                }
+            }
+        }
+        if save {
+            if let Err(e) = self.save_cfg() {
+                self.toast(t, format!("Settings couldn't be saved: {e}"), None);
+            }
+        }
+    }
+}
+
+fn todo_label(x: sync::TodoTarget) -> &'static str {
+    match x {
+        sync::TodoTarget::Reminders => "Reminders (macOS)",
+        sync::TodoTarget::OpenTodo => "OpenTodo",
+    }
+}
+
 fn mode_label(m: Mode) -> &'static str {
     match m {
         Mode::Light => "Light",
@@ -1521,3 +1773,10 @@ fn onoff(ui: &mut Ui, id: &str, v: &mut bool) {
             ui.selectable_value(v, false, "Off");
         });
 }
+
+#[derive(Clone, Copy)]
+enum SigEdit {
+    Bold,
+    Link,
+}
+

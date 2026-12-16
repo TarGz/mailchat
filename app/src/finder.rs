@@ -41,6 +41,9 @@ pub struct Field {
     /// When ⌘K last came in. The menu bar and the window may both report one press.
     toggled: f64,
     local: LocalHits,
+    /// Where the field was last drawn (the tests click there).
+    #[allow(dead_code)]
+    at: Option<Rect>,
 }
 
 /// What a row under the field does.
@@ -346,22 +349,30 @@ impl App {
     /// The field in the top bar, `idle` being its place at rest, and the list under it.
     pub(super) fn find_field(&mut self, ui: &mut Ui, idle: Rect, t: f64) {
         let pal = self.pal();
-        let rect = if self.find.open { Rect::from_min_size(idle.min, vec2(OPEN_W, idle.height())) } else { idle };
+        self.find.at = Some(idle);
+        let rect = if self.find.open { Rect::from_min_size(idle.min, vec2(OPEN_W.max(idle.width()), idle.height())) } else { idle };
+        // The big field of the home page reads larger than the small one of the other pages.
+        let big = idle.height() >= 34.0;
+        let size = if big { 15.0 } else { 12.5 };
+        let hint = if big { "Search mail, or ask a question" } else { "Search or ask" };
         // Also keeps the window from being dragged by the pill.
-        let pill = ui.interact(rect, egui::Id::new("find_pill"), Sense::click());
+        let pill = ui.interact(rect, egui::Id::new("find_pill"), Sense::click()).on_hover_cursor(egui::CursorIcon::Text);
         let p = ui.painter();
         p.rect_filled(rect, rect.height() / 2.0, pal.card);
-        icons::draw(p, Rect::from_center_size(rect.left_center() + vec2(16.0, 0.0), Vec2::splat(12.0)), Icon::Sparkle, pal.muted);
+        if big {
+            p.rect_stroke(rect, rect.height() / 2.0, Stroke::new(1.0, pal.faint));
+        }
+        icons::draw(p, Rect::from_center_size(rect.left_center() + vec2(if big { 22.0 } else { 16.0 }, 0.0), Vec2::splat(if big { 15.0 } else { 12.0 })), Icon::Search, pal.chip_ink);
         let k = Rect::from_center_size(rect.right_center() - vec2(22.0, 0.0), vec2(26.0, 16.0));
         p.rect_filled(k, 4.0, pal.chip_bg);
         p.text(k.center(), Align2::CENTER_CENTER, "⌘K", FontId::proportional(10.0), pal.muted);
-        let inside = Rect::from_min_max(rect.min + vec2(30.0, 0.0), pos2(k.left() - 8.0, rect.bottom()));
+        let inside = Rect::from_min_max(rect.min + vec2(if big { 40.0 } else { 30.0 }, 0.0), pos2(k.left() - 8.0, rect.bottom()));
         if !self.find.open {
             let (text, ink) = match &self.results {
                 Some(r) => (r.query.as_str(), pal.ink),
-                None => ("Search or ask", pal.muted),
+                None => (hint, pal.chip_ink),
             };
-            let g = ui.fonts(|f| f.layout_job(one_line(text, 12.5, ink, inside.width())));
+            let g = ui.fonts(|f| f.layout_job(one_line(text, size, ink, inside.width())));
             ui.painter().galley(pos2(inside.left(), inside.center().y - g.size().y / 2.0), g, ink);
             if pill.clicked() {
                 self.open_find();
@@ -386,8 +397,8 @@ impl App {
             .margin(egui::Margin::ZERO)
             .vertical_align(egui::Align::Center)
             .desired_width(inside.width())
-            .hint_text(RichText::new("Search or ask").color(pal.muted))
-            .font(FontId::proportional(12.5));
+            .hint_text(RichText::new(hint).color(pal.chip_ink))
+            .font(FontId::proportional(size));
         // In a layout of its own: the page below must not move.
         let mut inner = ui.child_ui(inside, egui::Layout::left_to_right(egui::Align::Center), None);
         let text = inner.put(inside, edit);
@@ -524,7 +535,7 @@ impl App {
         let p = ui.painter_at(r);
         let cy = r.center().y;
         let badge = (self.accounts.len() > 1).then(|| self.accounts[m.account].color);
-        paint_avatar(&p, pos2(r.left() + 22.0, cy), 10.0, &m.from_name, badge, pal.card);
+        paint_avatar(&p, pos2(r.left() + 22.0, cy), 10.0, &m.from_name, badge, pal.card, self.avatars.pic(&m.from_addr));
         let name = ui.fonts(|f| f.layout_job(one_line(&m.from_name, 13.5, pal.ink, 118.0)));
         p.galley(pos2(r.left() + 42.0, cy - name.size().y / 2.0), name, pal.ink);
         let when = ui.fonts(|f| f.layout_no_wrap(fmt_dated(m.received), FontId::proportional(12.5), pal.muted));
@@ -833,11 +844,12 @@ impl App {
                     ui.label(RichText::new(sub).size(13.0).color(pal.muted));
                 });
             } else {
-                egui::Frame::none().fill(pal.card).rounding(18.0).shadow(soft_shadow()).inner_margin(egui::Margin::symmetric(0.0, 8.0)).show(ui, |ui| {
+                egui::Frame::none().fill(pal.card).rounding(18.0).shadow(soft_shadow()).inner_margin(egui::Margin::symmetric(0.0, 6.0)).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.spacing_mut().item_spacing.y = 0.0;
+                    let total = rows.len();
                     for (n, row) in rows.iter().enumerate() {
-                        if self.result_row(ui, *row, cursor == Some(n), reveal) {
+                        if self.result_row(ui, *row, cursor == Some(n), reveal, crate::row_corners(n == 0, n + 1 == total)) {
                             clicked = Some(n);
                         }
                     }
@@ -854,7 +866,7 @@ impl App {
     }
 
     /// One result, drawn like a row of the mailbox lists. Returns true when it was clicked.
-    fn result_row(&self, ui: &mut Ui, row: Row, chosen: bool, reveal: bool) -> bool {
+    fn result_row(&self, ui: &mut Ui, row: Row, chosen: bool, reveal: bool, corners: (f32, f32)) -> bool {
         let pal = self.pal();
         let h = if self.compact { 34.0 } else { 44.0 };
         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click());
@@ -879,16 +891,21 @@ impl App {
             }
         };
         let p = ui.painter_at(rect);
+        let band = rect.shrink2(vec2(8.0, 2.0));
         if resp.hovered() || chosen {
-            p.rect_filled(rect.shrink2(vec2(8.0, 2.0)), 10.0, pal.hover);
+            crate::shape::fill2(&p, band, corners.0, corners.1, pal.hover);
+        }
+        if self.accounts.len() > 1 {
+            if let Some(a) = self.accounts.get(m.account) {
+                super::account_fade(&p, band, corners, a.color);
+            }
         }
         let cy = rect.center().y;
         let x0 = rect.left();
         if m.unread {
-            p.circle_filled(pos2(x0 + 22.0, cy), 2.8, pal.rust);
+            p.circle_filled(pos2(x0 + 22.0, cy), 3.5, pal.blue);
         }
-        let badge = (self.accounts.len() > 1).then(|| self.accounts[m.account].color);
-        paint_avatar(&p, pos2(x0 + 47.0, cy), if self.compact { 11.0 } else { 13.5 }, &m.from_name, badge, pal.card);
+        paint_avatar(&p, pos2(x0 + 47.0, cy), if self.compact { 11.0 } else { 13.5 }, &m.from_name, None, pal.card, self.avatars.pic(&m.from_addr));
         let name = ui.fonts(|f| f.layout_job(one_line(&m.from_name, 14.0, pal.ink, 135.0)));
         p.galley(pos2(x0 + 70.0, cy - name.size().y / 2.0), name, pal.ink);
 
@@ -1282,18 +1299,18 @@ mod tests {
         }
     }
 
-    const IN_FIELD: egui::Pos2 = pos2(220.0, 22.0);
 
     #[test]
     fn a_click_on_a_row_opens_it() {
         let mut w = Window::new();
-        w.click(IN_FIELD);
+        let field = w.app.find.at.expect("the field is drawn");
+        w.click(field.center());
         assert!(w.app.find.open);
         w.type_text("dinner");
         w.send(vec![]);
         assert_eq!(w.app.find.query, "dinner");
         // The first mail row, under the title.
-        w.click(pos2(300.0, 42.0 + 6.0 + 22.0 + 17.0));
+        w.click(pos2(field.left() + 80.0, field.bottom() + 6.0 + 6.0 + 22.0 + 17.0));
         assert!(!w.app.find.open);
         let id = w.app.open.expect("the mail is open");
         assert_eq!(w.app.msgs[w.app.idx(id).unwrap()].subject, "Dinner on Saturday?");

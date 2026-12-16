@@ -21,6 +21,12 @@ pub struct ImapAccount {
     pub smtp_host: String,
     #[serde(default)]
     pub smtp_port: u16,
+    /// Added under every mail sent from this account, after a "-- " line. Empty: none.
+    #[serde(default)]
+    pub signature: String,
+    /// Which of MailChat's account colours marks this account's mail; None: by its place.
+    #[serde(default)]
+    pub color: Option<usize>,
 }
 
 #[derive(Clone, Copy, Serialize, Deserialize, PartialEq)]
@@ -117,6 +123,25 @@ pub struct Config {
     pub spam_senders: Vec<String>,
     #[serde(default)]
     pub appearance: Appearance,
+    #[serde(default)]
+    pub todo: TodoSettings,
+}
+
+/// Where "Add to todo" sends a mail.
+#[derive(Clone, Copy, Default, Serialize, Deserialize, PartialEq, Debug)]
+pub enum TodoTarget {
+    #[default]
+    Reminders,
+    OpenTodo,
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct TodoSettings {
+    #[serde(default)]
+    pub target: TodoTarget,
+    /// The OpenTodo server, e.g. https://todo.example.com. Its token is in the keychain.
+    #[serde(default)]
+    pub opentodo_url: String,
 }
 
 /// Where settings.json lives: the MailChat folder in iCloud Drive when iCloud Drive is on
@@ -782,6 +807,58 @@ pub struct OutMail {
     /// An iMIP payload: (METHOD, the iCalendar document). Sent as a text/calendar part
     /// alongside the text, which is what a calendar server reads to record your answer.
     pub calendar: Option<(String, String)>,
+    /// The same mail as HTML, sent beside the text when the signature has HTML (links).
+    pub html: Option<String>,
+}
+
+/// A signature with HTML in it (a link, bold…), as opposed to plain text.
+pub fn sig_is_html(sig: &str) -> bool {
+    let l = sig.to_ascii_lowercase();
+    ["<a ", "<b>", "<i>", "<br", "<strong", "<em", "<span", "<div", "<p>", "<img", "<font"].iter().any(|t| l.contains(t))
+}
+
+/// The text version of an HTML signature: a link reads "text (address)", tags go.
+pub fn sig_plain(sig: &str) -> String {
+    let mut out = String::new();
+    let mut rest = sig;
+    while let Some(start) = rest.find('<') {
+        out.push_str(&rest[..start]);
+        let Some(len) = rest[start..].find('>') else {
+            out.push_str(&rest[start..]);
+            rest = "";
+            break;
+        };
+        let tag = &rest[start + 1..start + len];
+        let low = tag.to_ascii_lowercase();
+        rest = &rest[start + len + 1..];
+        if low.starts_with("br") || low.starts_with("/p") || low.starts_with("/div") {
+            out.push('\n');
+        } else if low.starts_with("a ") {
+            let href = tag.split(|c| c == '"' || c == '\'').nth(1).unwrap_or("").to_string();
+            let close = rest.to_ascii_lowercase().find("</a>").unwrap_or(rest.len());
+            let text = sig_plain(&rest[..close]);
+            let bare = href.trim_start_matches("mailto:");
+            if href.is_empty() || text.trim() == bare || text.trim() == href {
+                out.push_str(&text);
+            } else {
+                out.push_str(&format!("{} ({bare})", text.trim()));
+            }
+            rest = rest.get(close + 4..).unwrap_or("");
+        }
+    }
+    out.push_str(rest);
+    out.replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&nbsp;", " ").replace("&quot;", "\"")
+}
+
+/// The mail's text as HTML, with the signature block (its text version, as in the body)
+/// replaced by the signature's own HTML.
+pub fn body_html(body: &str, plain_block: &str, sig_html: &str) -> String {
+    let esc = |t: &str| t.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('\n', "<br>\n");
+    let inner = match body.find(plain_block) {
+        Some(p) => format!("{}<br>\n<br>\n-- <br>\n{}{}", esc(&body[..p]), sig_html.replace('\n', "<br>\n"), esc(&body[p + plain_block.len()..])),
+        None => esc(body),
+    };
+    format!("<!DOCTYPE html><html><body><div style=\"font-family:-apple-system,Helvetica,Arial,sans-serif;font-size:14px\">{inner}</div></body></html>")
 }
 
 fn mailboxes(list: &str) -> Result<Vec<lettre::message::Mailbox>, String> {
@@ -817,6 +894,20 @@ fn build_mail(a: &ImapAccount, m: &OutMail) -> Result<lettre::Message, String> {
         let parts = MultiPart::alternative()
             .singlepart(SinglePart::plain(m.body.clone()))
             .singlepart(SinglePart::builder().header(ct).body(ics.clone()));
+        return b.multipart(parts).map_err(|e| e.to_string());
+    }
+    if let Some(html) = &m.html {
+        let alt = MultiPart::alternative().singlepart(SinglePart::plain(m.body.clone())).singlepart(SinglePart::html(html.clone()));
+        if m.attachments.is_empty() {
+            return b.multipart(alt).map_err(|e| e.to_string());
+        }
+        let mut parts = MultiPart::mixed().multipart(alt);
+        for p in &m.attachments {
+            let data = std::fs::read(p).map_err(|e| format!("Couldn't read the attachment {}: {e}", p.display()))?;
+            let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "attachment".into());
+            let ct = ContentType::parse("application/octet-stream").map_err(|e| e.to_string())?;
+            parts = parts.singlepart(Attachment::new(name).body(data, ct));
+        }
         return b.multipart(parts).map_err(|e| e.to_string());
     }
     if m.attachments.is_empty() {

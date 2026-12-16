@@ -11,7 +11,11 @@ mod rich;
 mod search;
 mod settings;
 mod swipe;
+mod avatars;
+mod shape;
+mod sigedit;
 mod sync;
+mod todo;
 mod update;
 mod webview;
 
@@ -201,6 +205,10 @@ struct Compose {
     hide_context: bool,
     show_full: bool,
     focus_body: bool,
+    /// The sender took the signature off this mail.
+    no_signature: bool,
+    /// The signature block put into the body at Send, taken out again if the send is undone.
+    signed: Option<String>,
 }
 
 struct SnoozeDialog {
@@ -308,6 +316,17 @@ struct App {
     /// The list as it stood when the first message was opened from it: next and previous
     /// follow it, though opening marks each message read and so moves it in the live list.
     reader_order: Vec<usize>,
+    /// "Add to todo": the outcome of a task sent to Reminders or OpenTodo.
+    todo_tx: Sender<todo::Outcome>,
+    todo_rx: Receiver<todo::Outcome>,
+    /// The OpenTodo token being typed in Settings → To-do (never saved in the settings file).
+    todo_token: String,
+    /// Whether the keychain holds an OpenTodo token for the server set; None: not looked yet.
+    todo_token_saved: Option<bool>,
+    /// The signatures being edited in Settings → Accounts, by account, as text plus bold and links.
+    sig_docs: HashMap<usize, sigedit::Doc>,
+    /// Sender photos and company logos.
+    avatars: avatars::Avatars,
     /// Reader gestures: swipe left archives, swipe right marks as spam, ⌘ + scroll opens the next or previous.
     swipe: swipe::Swipe,
     /// (account, folder, id there) of messages with a read/star/move change on its way.
@@ -391,6 +410,7 @@ impl App {
         let (sync_tx, sync_rx) = channel();
         let (menu_tx, menu_rx) = channel();
         let (search_tx, search_rx) = channel();
+        let (todo_tx, todo_rx) = channel();
         // macOS only lets the main thread make menus, and tests run on others.
         let menubar = if cfg!(test) { None } else { menubar::install(ctx.clone(), menu_tx) };
         let memories = HashMap::new();
@@ -469,6 +489,12 @@ impl App {
             ectx: ctx.clone(),
             swipe: swipe::Swipe::new(ctx),
             reader_order: Vec::new(),
+            todo_tx,
+            todo_rx,
+            todo_token: String::new(),
+            todo_token_saved: None,
+            sig_docs: HashMap::new(),
+            avatars: avatars::Avatars::new(ctx.clone()),
             pending_flags: Default::default(),
             pending_moves: Vec::new(),
             id_index: HashMap::new(),
@@ -831,7 +857,10 @@ impl App {
             }
             UndoAction::CancelSend(id) => {
                 if let Some(p) = self.outbox.iter().position(|o| o.id == id && !o.sending) {
-                    let o = self.outbox.remove(p);
+                    let mut o = self.outbox.remove(p);
+                    if let Some(block) = o.draft.signed.take() {
+                        o.draft.body = o.draft.body.replacen(&block, "", 1);
+                    }
                     self.compose = Compose { open: true, focus_body: true, ..o.draft };
                 }
             }
@@ -906,6 +935,29 @@ fn fmt_time(d: DateTime<Local>) -> String {
     d.format("%-I:%M %p").to_string()
 }
 
+/// One line of a menu, drawn like a macOS menu: no box at rest, a soft highlight under the
+/// pointer, the shortcut on the right. `danger` (Delete, Block) reads in red.
+fn menu_item(ui: &mut Ui, pal: Pal, label: &str, key: &str, danger: bool) -> bool {
+    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::click());
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if resp.hovered() {
+        ui.painter().rect_filled(r, 7.0, pal.hover);
+    }
+    let ink = if danger { pal.rust } else { pal.ink };
+    ui.painter().text(r.left_center() + vec2(10.0, 0.0), Align2::LEFT_CENTER, label, FontId::proportional(14.0), ink);
+    if !key.is_empty() {
+        ui.painter().text(r.right_center() - vec2(10.0, 0.0), Align2::RIGHT_CENTER, key, FontId::proportional(12.5), pal.muted);
+    }
+    resp.clicked()
+}
+
+fn menu_separator(ui: &mut Ui, pal: Pal) {
+    ui.add_space(4.0);
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+    ui.painter().line_segment([r.left_center() + vec2(8.0, 0.0), r.right_center() - vec2(8.0, 0.0)], Stroke::new(1.0, pal.faint));
+    ui.add_space(4.0);
+}
+
 fn fmt_when(d: DateTime<Local>) -> String {
     let now = Local::now();
     if d.date_naive() == now.date_naive() {
@@ -930,7 +982,30 @@ fn avatar_color(name: &str) -> Color32 {
     palette[(h as usize) % palette.len()]
 }
 
-fn paint_avatar(p: &egui::Painter, center: egui::Pos2, r: f32, name: &str, badge: Option<Color32>, card: Color32) {
+fn paint_avatar(p: &egui::Painter, center: egui::Pos2, r: f32, name: &str, badge: Option<Color32>, card: Color32, pic: Option<avatars::Pic>) {
+    if let Some(pic) = pic {
+        // A company logo sits on white in a rounded square with a faint edge; a photo is round.
+        let rect = Rect::from_center_size(center, Vec2::splat(r * 2.0));
+        if !pic.logo {
+            let mut img = egui::epaint::RectShape::filled(rect, r, Color32::WHITE);
+            img.fill_texture_id = pic.tex;
+            img.uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+            p.add(img);
+            return;
+        }
+        // A logo: a continuous-corner tile. A logo with its own background fills it; one drawn
+        // on transparency sits on white, inset, its corners parallel to the tile's (inner = outer − inset).
+        let rad = r * 0.5;
+        if pic.bleed {
+            shape::image(p, rect, rad, pic.tex);
+        } else {
+            let inset = (r * 0.2).round();
+            shape::fill(p, rect, rad, Color32::WHITE);
+            shape::image(p, rect.shrink(inset), (rad - inset).max(0.0), pic.tex);
+        }
+        shape::stroke(p, rect.shrink(0.5), rad, Stroke::new(1.0, Color32::from_black_alpha(20)));
+        return;
+    }
     let c = avatar_color(name);
     p.circle_filled(center, r, c);
     let ink = if c.r() > 200 { Color32::from_rgb(0x3E, 0x7A, 0x4E) } else { Color32::WHITE };
@@ -941,6 +1016,80 @@ fn paint_avatar(p: &egui::Painter, center: egui::Pos2, r: f32, name: &str, badge
         p.circle_filled(bc, r * 0.34, card);
         p.circle_filled(bc, r * 0.24, b);
     }
+}
+
+/// The account's colour, washed in from the left edge of a row and fading out.
+/// Mixed in gamma space, like the screen: egui's own premultiplying works in linear light,
+/// which at low strength drifts the hue (blue went cyan, orange went yellow).
+fn account_fade(p: &egui::Painter, band: Rect, (rt, rb): (f32, f32), c: Color32) {
+    // Picked in design/account-wash-mockup.html: wash 4.5 %, 130 px; outline 10 %, fading right.
+    // Same continuous-corner shape as the row's hover (shape.rs), radius ROW_R.
+    const WASH: f32 = 0.045;
+    const LEN: f32 = 130.0;
+    const LINE: f32 = 0.10;
+    let tint = |a: f32| {
+        let a = a.clamp(0.0, 1.0);
+        Color32::from_rgba_premultiplied((c.r() as f32 * a) as u8, (c.g() as f32 * a) as u8, (c.b() as f32 * a) as u8, (a * 255.0) as u8)
+    };
+    // The wash: eased, full at the edge, gone by LEN; its left end follows the corner curve.
+    let wash_k = |d: f32| {
+        let stops = [(0.0, 1.0), (0.3, 0.62), (0.65, 0.24), (1.0, 0.0)];
+        let f = (d / LEN).clamp(0.0, 1.0);
+        for w in stops.windows(2) {
+            if f <= w[1].0 {
+                let t = (f - w[0].0) / (w[1].0 - w[0].0);
+                return w[0].1 + (w[1].1 - w[0].1) * t;
+            }
+        }
+        0.0
+    };
+    let mut mesh = egui::Mesh::default();
+    let mut xs: Vec<f32> = (0..=24).map(|i| i as f32).collect();
+    xs.extend((1..=((LEN - 24.0) / 8.0).ceil() as i32).map(|i| (24.0 + i as f32 * 8.0).min(LEN)));
+    for d in &xs {
+        let x = band.left() + d;
+        let (top, bottom) = shape::left_span(band, rt, rb, x);
+        let col = tint(WASH * wash_k(*d));
+        mesh.colored_vertex(pos2(x, top), col);
+        mesh.colored_vertex(pos2(x, bottom), col);
+    }
+    for i in 0..xs.len() as u32 - 1 {
+        let j = i * 2;
+        mesh.add_triangle(j, j + 1, j + 2);
+        mesh.add_triangle(j + 1, j + 3, j + 2);
+    }
+    p.add(mesh);
+    // The outline: the row's edge, strongest on the left and gone by 1.3 × LEN.
+    let line_at = |x: f32| {
+        let d = x - band.left();
+        let k = if d <= 0.6 * LEN { 1.0 - 0.6 * d / (0.6 * LEN) } else { (0.4 * (1.0 - (d - 0.6 * LEN) / (0.7 * LEN))).max(0.0) };
+        tint(LINE * k)
+    };
+    let b = band.shrink(0.5);
+    let pts = shape::left_path(b, rt, rb, (band.left() + 1.3 * LEN).min(b.right()));
+    let mut fine = Vec::new();
+    for w in pts.windows(2) {
+        let n = ((w[1] - w[0]).length() / 8.0).ceil().max(1.0) as usize;
+        for i in 0..n {
+            fine.push(w[0] + (w[1] - w[0]) * (i as f32 / n as f32));
+        }
+    }
+    fine.push(*pts.last().unwrap());
+    for w in fine.windows(2) {
+        let col = line_at((w[0].x + w[1].x) / 2.0);
+        if col.a() > 0 {
+            p.line_segment([w[0], w[1]], Stroke::new(1.0, col));
+        }
+    }
+}
+
+/// The corner radius of the first and last mail of a list: the list card's 18 minus the 8 px
+/// the rows sit in from its edges, as the tab bar's pills are its 20 minus 4.
+const ROW_R: f32 = 10.0;
+
+/// The corners of a row: rounded only at the ends of its list.
+pub fn row_corners(first: bool, last: bool) -> (f32, f32) {
+    (if first { ROW_R } else { 0.0 }, if last { ROW_R } else { 0.0 })
 }
 
 fn one_line(text: &str, size: f32, color: Color32, max_w: f32) -> LayoutJob {
@@ -1065,6 +1214,14 @@ impl App {
         let now = Local::now();
         let t = ctx.input(|i| i.time);
         self.swipe.begin_frame();
+        self.avatars.enabled = self.real_mode();
+        self.avatars.poll(ctx);
+        while let Ok(out) = self.todo_rx.try_recv() {
+            match out {
+                Ok(place) => self.toast(t, format!("Added to {place}"), None),
+                Err(e) => self.toast(t, e, None),
+            }
+        }
         // Back on the list: the next message opened takes the list as it is then.
         if self.open.is_none() {
             self.reader_order.clear();
@@ -1191,7 +1348,8 @@ impl App {
                 self.compose_screen(ui, t);
                 return;
             }
-            self.top_bar(ui, t);
+            let home = self.sender_open.is_none() && self.open.is_none() && self.results.is_none();
+            self.top_bar(ui, t, home);
             if self.sender_open.is_some() {
                 self.sender_page(ui, now, t);
             } else if self.open.is_some() {
@@ -1379,6 +1537,9 @@ impl App {
         // behind its sender's page. Both close it, so a second press does nothing.
         let reading = if self.sender_open.is_none() { self.open } else { None };
         if let Some((id, folder)) = reading.and_then(|id| self.idx(id).map(|i| (id, self.msgs[i].folder))) {
+            if pressed(Key::T) {
+                self.add_todo(id, t);
+            }
             if pressed(Key::A) {
                 if !matches!(folder, Folder::Archive | Folder::Trash | Folder::Spam | Folder::Sent) {
                     self.move_to(id, Folder::Archive, t);
@@ -1406,7 +1567,7 @@ impl App {
     }
 
     /// The strip at the very top: "…" quick actions and the "Search or ask" field.
-    fn top_bar(&mut self, ui: &mut Ui, t: f64) {
+    fn top_bar(&mut self, ui: &mut Ui, t: f64, home: bool) {
         let pal = self.pal();
         let full = ui.max_rect();
         let strip = Rect::from_min_size(full.min, vec2(full.width(), 44.0));
@@ -1414,10 +1575,14 @@ impl App {
         if drag.drag_started() {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
         }
+        if home {
+            ui.add_space(44.0);
+            return;
+        }
         let left = if cfg!(target_os = "macos") { 84.0 } else { 16.0 };
         let mut child = ui.child_ui(Rect::from_min_size(full.min + vec2(left, 9.0), vec2(400.0, 28.0)), egui::Layout::left_to_right(egui::Align::Center), None);
         child.spacing_mut().item_spacing.x = 8.0;
-        if icon_button(&mut child, pal, Icon::Dots, 26.0, true).on_hover_text("Quick actions and settings").clicked() {
+        if icon_button(&mut child, pal, Icon::Gear, 26.0, true).on_hover_text("Settings (⌘,)").clicked() {
             self.settings_open = true;
         }
         let at = child.cursor().left_top();
@@ -1468,7 +1633,7 @@ impl App {
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 10.0;
-                let compose = shape_button(ui, vec2(138.0, 34.0), pal.pill, pal.pill.linear_multiply(0.85), |p, r| {
+                let compose = shape_button(ui, vec2(138.0, 40.0), pal.pill, pal.pill.linear_multiply(0.85), |p, r| {
                     icons::draw(p, Rect::from_center_size(r.left_center() + vec2(20.0, 0.0), Vec2::splat(14.0)), Icon::Compose, pal.pill_ink);
                     p.text(r.left_center() + vec2(34.0, 0.0), Align2::LEFT_CENTER, "Compose", FontId::proportional(14.0), pal.pill_ink);
                     p.text(r.left_center() + vec2(34.5, 0.0), Align2::LEFT_CENTER, "Compose", FontId::proportional(14.0), pal.pill_ink);
@@ -1476,58 +1641,33 @@ impl App {
                     p.rect_filled(k, 4.0, pal.pill_ink.linear_multiply(0.18));
                     p.text(k.center(), Align2::CENTER_CENTER, "C", FontId::proportional(10.5), pal.pill_ink);
                 });
-                if compose.clicked() {
+                if compose.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                     self.new_compose();
                 }
-                egui::Frame::none().fill(pal.card).rounding(17.0).inner_margin(egui::Margin::symmetric(6.0, 2.0)).show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.x = 2.0;
-                    let unread_tip = if self.unread_only { "Show all mail" } else { "Show unread only" };
-                    let r = icon_button(ui, pal, Icon::Mail, 30.0, false).on_hover_text(unread_tip);
-                    if self.unread_only {
-                        ui.painter().circle_filled(r.rect.right_top() + vec2(-6.0, 6.0), 3.0, pal.rust);
-                    }
-                    if r.clicked() {
-                        self.unread_only = !self.unread_only;
-                    }
-                    let (sep, _) = ui.allocate_exact_size(vec2(6.0, 30.0), Sense::hover());
-                    ui.painter().line_segment([sep.center_top() + vec2(0.0, 8.0), sep.center_bottom() - vec2(0.0, 8.0)], Stroke::new(1.0, pal.faint));
-                    if icon_button(ui, pal, Icon::CheckCircle, 30.0, false).on_hover_text("Mark all as read").clicked() {
-                        let ids = self.list(self.view, now);
-                        let changed = self.set_unread(&ids, false);
-                        if changed.is_empty() {
-                            self.toast(t, "Everything is already read", None);
-                        } else {
-                            let n = changed.len();
-                            self.toast(t, format!("{n} marked as read"), Some(UndoAction::SetUnread(changed)));
-                        }
-                    }
-                    if icon_button(ui, pal, Icon::Refresh, 30.0, false).on_hover_text("Refresh current mailbox").clicked() {
-                        if self.real_mode() {
-                            let ctx = ui.ctx().clone();
-                            self.sync_all(&ctx, t);
-                        } else {
-                            self.toast(t, "Sample mail · add an account in Settings → Accounts", None);
-                        }
-                    }
-                    if icon_button(ui, pal, Icon::Layout, 30.0, false).on_hover_text("Compact Layout").clicked() {
-                        self.compact = !self.compact;
-                    }
+                let gear = shape_button(ui, Vec2::splat(40.0), pal.card, pal.hover, |p, r| {
+                    icons::draw(p, Rect::from_center_size(r.center(), Vec2::splat(17.0)), Icon::Gear, pal.ink);
                 });
-                let (dot_color, dot_tip) = self.sync_dot(pal);
-                let (dot, resp) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::click());
-                ui.painter().circle_filled(dot.center(), 3.5, dot_color);
-                if resp.on_hover_text(dot_tip).clicked() {
-                    self.settings_page = SettingsPage::Sync;
+                if gear.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Settings (⌘,)").clicked() {
                     self.settings_open = true;
                 }
+                // The search takes the rest of the row.
+                ui.add_space(6.0);
+                let w = (ui.available_width() - 16.0).max(160.0);
+                let (r, _) = ui.allocate_exact_size(vec2(w, 40.0), Sense::hover());
+                self.find_field(ui, r, t);
             });
         });
         if self.menu_open {
             let ctx = ui.ctx().clone();
             self.mailbox_menu(&ctx, pos2(title_left - 16.0, menu_anchor_y + 10.0));
         }
-        ui.add_space(14.0);
-        self.tabs(&mut ui, now);
+        ui.add_space(16.0);
+        ui.horizontal(|ui| {
+            self.tabs(ui, now);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                self.list_tools(ui, now, t);
+            });
+        });
         ui.add_space(14.0);
 
         let (rows, read) = self.rows(now);
@@ -1546,11 +1686,12 @@ impl App {
                     ui.label(RichText::new(sub).size(13.0).color(pal.muted));
                 });
             } else {
-                egui::Frame::none().fill(pal.card).rounding(18.0).shadow(soft_shadow()).inner_margin(egui::Margin::symmetric(0.0, 8.0)).show(ui, |ui| {
+                egui::Frame::none().fill(pal.card).rounding(18.0).shadow(soft_shadow()).inner_margin(egui::Margin::symmetric(0.0, 6.0)).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.spacing_mut().item_spacing.y = 0.0;
-                    for (id, count) in rows {
-                        self.list_row(ui, id, count, t);
+                    let n = rows.len();
+                    for (k, (id, count)) in rows.into_iter().enumerate() {
+                        self.list_row(ui, id, count, t, (k == 0, k + 1 == n));
                     }
                 });
             }
@@ -1726,6 +1867,62 @@ impl App {
         changed
     }
 
+    /// Add to todo: the mail becomes a task in Reminders or OpenTodo (Settings → To-do).
+    fn add_todo(&mut self, id: usize, t: f64) {
+        let Some(i) = self.idx(id) else { return };
+        let m = &self.msgs[i];
+        let title = if m.subject.trim().is_empty() { format!("Mail from {}", m.from_name) } else { m.subject.clone() };
+        let message_id = m.raw.as_ref().and_then(|r| mail_parser::MessageParser::default().parse(r.as_slice()).and_then(|p| p.message_id().map(|x| x.to_string())));
+        let account = self.cfg.accounts.get(m.account);
+        let enc = |s: &str| s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-._~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect::<String>();
+        let mut note = format!("From: {} <{}>\n", m.from_name, m.from_addr);
+        if !m.to.trim().is_empty() {
+            note.push_str(&format!("To: {}\n", m.to.trim()));
+        }
+        note.push_str(&format!("Date: {}\n", m.received.format("%a %-d %b %Y, %H:%M")));
+        if let Some(a) = account {
+            note.push_str(&format!("Account: {}\n", a.email));
+        }
+        // Where to find the mail again: Gmail on the web, and Apple Mail (message: link).
+        if let Some(mid) = &message_id {
+            note.push('\n');
+            if let Some(a) = account.filter(|a| a.host == "imap.gmail.com") {
+                note.push_str(&format!("Open in Gmail: https://mail.google.com/mail/u/{}/#search/rfc822msgid%3A{}\n", a.email, enc(mid)));
+            }
+            note.push_str(&format!("Open in Mail: message://%3C{}%3E\n", enc(mid)));
+        }
+        // The links the mail gives (tracking and unsubscribe links left out).
+        let mut links: Vec<String> = Vec::new();
+        for w in m.body.split(|c: char| c.is_whitespace() || c == '<' || c == '>' || c == '"' || c == '(' || c == ')') {
+            let w = w.trim_end_matches(|c: char| ".,;:!?]'".contains(c));
+            let low = w.to_ascii_lowercase();
+            if (low.starts_with("https://") || low.starts_with("http://")) && w.len() < 300 && !low.contains("unsubscribe") && !links.iter().any(|l| l == w) {
+                links.push(w.to_string());
+            }
+            if links.len() == 5 {
+                break;
+            }
+        }
+        if !links.is_empty() {
+            note.push_str("\nLinks in the mail:\n");
+            for l in &links {
+                note.push_str(&format!("- {l}\n"));
+            }
+        }
+        // The start of the mail itself.
+        let text: String = m.body.lines().map(str::trim_end).filter(|l| !l.trim().is_empty()).collect::<Vec<_>>().join("\n");
+        if !text.is_empty() {
+            let mut cut: String = text.chars().take(1200).collect();
+            if cut.len() < text.len() {
+                cut.push_str(" …");
+            }
+            note.push_str(&format!("\n---\n{cut}\n"));
+        }
+        let target = self.cfg.todo.target;
+        self.toast(t, match target { sync::TodoTarget::Reminders => "Adding to Reminders…", sync::TodoTarget::OpenTodo => "Adding to OpenTodo…" }, None);
+        todo::add(target, self.cfg.todo.opentodo_url.clone(), todo::Task { title, note, message_id }, self.todo_tx.clone(), self.ectx.clone());
+    }
+
     fn toggle_star(&mut self, id: usize) {
         if let Some(i) = self.idx(id) {
             let on = !self.msgs[i].starred;
@@ -1788,6 +1985,10 @@ impl App {
         });
         let mail = sync::OutMail {
             calendar: None,
+            html: match (&d.signed, self.signature(ai)) {
+                (Some(block), Some(sig)) if sync::sig_is_html(&sig) => Some(sync::body_html(&d.body, block, &sig)),
+                _ => None,
+            },
             from_name: acc.name.clone(),
             to: d.to.clone(),
             cc: d.cc.clone(),
@@ -1969,76 +2170,105 @@ impl App {
         }
     }
 
+    /// The tabs: each says its name and how many unread mails it holds.
     fn tabs(&mut self, ui: &mut Ui, now: DateTime<Local>) {
         let pal = self.pal();
+        let tabs = [
+            (View::Today, "Today", Icon::Clock),
+            (View::Bucket(Bucket::Primary), "Primary", Icon::Bookmark),
+            (View::Bucket(Bucket::Orders), "Orders", Icon::Card),
+            (View::Bucket(Bucket::Other), "Other", Icon::Doc),
+            (View::Starred, "Starred", Icon::Star),
+        ];
         egui::Frame::none().fill(pal.card).rounding(20.0).inner_margin(egui::Margin::same(4.0)).show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                // Today: black pill with clock, label and count.
-                let today_sel = self.view == View::Today;
-                let count = self.list(View::Today, now).iter().filter(|&&id| self.msgs[self.idx(id).unwrap()].unread).count();
-                let w = if today_sel { 112.0 } else { 40.0 };
-                let r = shape_button(ui, vec2(w, 32.0), if today_sel { pal.pill } else { Color32::TRANSPARENT }, if today_sel { pal.pill } else { pal.hover }, |p, r| {
-                    let ink = if today_sel { pal.pill_ink } else { pal.ink };
-                    if today_sel {
-                        let c = r.left_center() + vec2(20.0, 0.0);
-                        p.circle_filled(c, 7.5, ink);
-                        p.line_segment([c, c + vec2(0.0, -4.0)], Stroke::new(1.5, pal.pill));
-                        p.line_segment([c, c + vec2(3.0, 1.5)], Stroke::new(1.5, pal.pill));
-                        p.text(r.left_center() + vec2(36.0, 0.0), Align2::LEFT_CENTER, "Today", FontId::proportional(14.0), ink);
-                        p.text(r.left_center() + vec2(36.5, 0.0), Align2::LEFT_CENTER, "Today", FontId::proportional(14.0), ink);
-                        let cc = r.right_center() - vec2(18.0, 0.0);
-                        p.circle_filled(cc, 9.5, pal.pill_ink);
-                        p.text(cc, Align2::CENTER_CENTER, count.to_string(), FontId::proportional(11.5), pal.pill);
-                    } else {
-                        icons::draw(p, Rect::from_center_size(r.center(), Vec2::splat(15.0)), Icon::Clock, ink);
-                    }
-                });
-                if r.on_hover_text("Today").clicked() {
-                    self.view = View::Today;
-                }
-                for (b, icon) in [(Bucket::Primary, Icon::Bookmark), (Bucket::Orders, Icon::Card), (Bucket::Other, Icon::Doc)] {
-                    let sel = self.view == View::Bucket(b);
-                    let unread = self.list(View::Bucket(b), now).iter().any(|&id| self.msgs[self.idx(id).unwrap()].unread);
-                    let w = if sel { 44.0 + b.name().len() as f32 * 8.0 } else { 40.0 };
+                ui.spacing_mut().item_spacing.x = 2.0;
+                for (v, name, icon) in tabs {
+                    // Icons, as before; only Today also says its name. The others name themselves on hover.
+                    let icon = if v == View::Starred && self.view == v { Icon::StarFilled } else { icon };
+                    let named = v == View::Today;
+                    let sel = self.view == v;
+                    let count = if v == View::Starred { 0 } else { self.list(v, now).iter().filter(|&&id| self.idx(id).map_or(false, |i| self.msgs[i].unread)).count() };
+                    let label = ui.fonts(|f| f.layout_no_wrap(if named { name.to_string() } else { String::new() }, FontId::proportional(14.0), pal.ink));
+                    let lw = if named { label.size().x + 6.0 } else { 0.0 };
+                    let badge = (count > 0).then(|| ui.fonts(|f| f.layout_no_wrap(count.to_string(), FontId::proportional(11.0), pal.ink)));
+                    let bw = badge.as_ref().map_or(0.0, |g| (g.size().x + 10.0).max(18.0) + 6.0);
+                    let w = 12.0 + 15.0 + lw + 12.0 + bw;
                     let r = shape_button(ui, vec2(w, 32.0), if sel { pal.pill } else { Color32::TRANSPARENT }, if sel { pal.pill } else { pal.hover }, |p, r| {
                         let ink = if sel { pal.pill_ink } else { pal.ink };
-                        if sel {
-                            icons::draw(p, Rect::from_center_size(r.left_center() + vec2(20.0, 0.0), Vec2::splat(15.0)), icon, ink);
-                            p.text(r.left_center() + vec2(34.0, 0.0), Align2::LEFT_CENTER, b.name(), FontId::proportional(14.0), ink);
-                        } else {
-                            icons::draw(p, Rect::from_center_size(r.center() - vec2(3.0, 0.0), Vec2::splat(15.0)), icon, ink);
-                            if unread && b == Bucket::Primary {
-                                p.circle_filled(r.center() + vec2(10.0, 0.0), 2.6, pal.rust);
+                        icons::draw(p, Rect::from_center_size(pos2(r.left() + 12.0 + 7.5, r.center().y), Vec2::splat(15.0)), icon, ink);
+                        let x = r.left() + 12.0 + 15.0 + if named { 6.0 } else { 0.0 };
+                        if named {
+                            p.text(pos2(x, r.center().y), Align2::LEFT_CENTER, name, FontId::proportional(14.0), ink);
+                            if sel {
+                                p.text(pos2(x + 0.5, r.center().y), Align2::LEFT_CENTER, name, FontId::proportional(14.0), ink);
                             }
                         }
-                    });
-                    if r.on_hover_text(b.name()).clicked() {
-                        self.view = View::Bucket(b);
-                    }
-                }
-                // Starred, after the three buckets: a view of the mail, not a fourth bucket.
-                {
-                    let sel = self.view == View::Starred;
-                    let w = if sel { 44.0 + 7.0 * 8.0 } else { 40.0 };
-                    let r = shape_button(ui, vec2(w, 32.0), if sel { pal.pill } else { Color32::TRANSPARENT }, if sel { pal.pill } else { pal.hover }, |p, r| {
-                        let ink = if sel { pal.pill_ink } else { pal.ink };
-                        if sel {
-                            icons::draw(p, Rect::from_center_size(r.left_center() + vec2(20.0, 0.0), Vec2::splat(15.0)), Icon::StarFilled, ink);
-                            p.text(r.left_center() + vec2(34.0, 0.0), Align2::LEFT_CENTER, "Starred", FontId::proportional(14.0), ink);
-                        } else {
-                            icons::draw(p, Rect::from_center_size(r.center() - vec2(3.0, 0.0), Vec2::splat(15.0)), Icon::Star, ink);
+                        if let Some(g) = badge {
+                            let bwid = (g.size().x + 10.0).max(18.0);
+                            let br = Rect::from_center_size(pos2(x + if named { label.size().x } else { 0.0 } + 6.0 + bwid / 2.0, r.center().y), vec2(bwid, 18.0));
+                            let (bg, fg) = if sel { (pal.pill_ink, pal.pill) } else { (pal.chip_bg, pal.ink) };
+                            p.rect_filled(br, 9.0, bg);
+                            p.text(br.center(), Align2::CENTER_CENTER, count.to_string(), FontId::proportional(11.0), fg);
                         }
                     });
-                    if r.on_hover_text("Starred").clicked() {
-                        self.view = View::Starred;
+                    if r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(name).clicked() {
+                        self.view = v;
                     }
                 }
             });
         });
     }
 
-    fn list_row(&mut self, ui: &mut Ui, id: usize, count: usize, t: f64) {
+    /// Right of the tabs: unread only, mark all read, the sync state, refresh and compact.
+    fn list_tools(&mut self, ui: &mut Ui, now: DateTime<Local>, t: f64) {
+        let pal = self.pal();
+        egui::Frame::none().fill(pal.card).rounding(20.0).inner_margin(egui::Margin::symmetric(6.0, 4.0)).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            let r = icon_button(ui, pal, Icon::Mail, 32.0, self.unread_only).on_hover_text(if self.unread_only { "Show all mail" } else { "Show unread mail only" });
+            if self.unread_only {
+                ui.painter().circle_filled(r.rect.right_top() + vec2(-7.0, 7.0), 3.0, pal.rust);
+            }
+            if r.clicked() {
+                self.unread_only = !self.unread_only;
+            }
+            if icon_button(ui, pal, Icon::CheckCircle, 32.0, false).on_hover_text("Mark all as read").clicked() {
+                let ids = self.list(self.view, now);
+                let changed = self.set_unread(&ids, false);
+                if changed.is_empty() {
+                    self.toast(t, "Everything is already read", None);
+                } else {
+                    let n = changed.len();
+                    self.toast(t, format!("{n} marked as read"), Some(UndoAction::SetUnread(changed)));
+                }
+            }
+            let (sep, _) = ui.allocate_exact_size(vec2(10.0, 32.0), Sense::hover());
+            ui.painter().line_segment([sep.center_top() + vec2(0.0, 8.0), sep.center_bottom() - vec2(0.0, 8.0)], Stroke::new(1.0, pal.faint));
+            let (dot_color, dot_tip) = self.sync_dot(pal);
+            let label = self.sync_label();
+            let g = ui.fonts(|f| f.layout_no_wrap(label, FontId::proportional(13.0), pal.chip_ink));
+            let (r, resp) = ui.allocate_exact_size(vec2(g.size().x + 26.0, 32.0), Sense::click());
+            ui.painter().circle_filled(pos2(r.left() + 9.0, r.center().y), 3.5, dot_color);
+            ui.painter().galley(pos2(r.left() + 18.0, r.center().y - g.size().y / 2.0), g, pal.chip_ink);
+            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(dot_tip).clicked() {
+                self.settings_page = SettingsPage::Sync;
+                self.settings_open = true;
+            }
+            if icon_button(ui, pal, Icon::Refresh, 32.0, false).on_hover_text("Refresh").clicked() {
+                if self.real_mode() {
+                    let ctx = ui.ctx().clone();
+                    self.sync_all(&ctx, t);
+                } else {
+                    self.toast(t, "Sample mail · add an account in Settings → Accounts", None);
+                }
+            }
+            if icon_button(ui, pal, Icon::Lines, 32.0, false).on_hover_text(if self.compact { "Comfortable layout" } else { "Compact layout" }).clicked() {
+                self.compact = !self.compact;
+            }
+        });
+    }
+
+    fn list_row(&mut self, ui: &mut Ui, id: usize, count: usize, t: f64, (first, last): (bool, bool)) {
         let pal = self.pal();
         let h = if self.compact { 34.0 } else { 44.0 };
         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click());
@@ -2054,20 +2284,31 @@ impl App {
         // the pill vanish the moment the pointer reached a button, which un-hovered the
         // button, which brought the pill back: a flicker loop.
         let over = ui.rect_contains_pointer(rect);
+        let band = rect.shrink2(vec2(8.0, 2.0));
         if over || self.selected == Some(id) {
-            p.rect_filled(rect.shrink2(vec2(8.0, 2.0)), 10.0, pal.hover);
+            let (rt, rb) = row_corners(first, last);
+            shape::fill2(&p, band, rt, rb, pal.hover);
+        }
+        // Which account the mail came to: a soft wash of its colour from the left edge.
+        if self.accounts.len() > 1 {
+            if let Some(a) = self.accounts.get(m.account) {
+                account_fade(&p, band, row_corners(first, last), a.color);
+            }
         }
         let cy = rect.center().y;
         let x0 = rect.left();
         if m.unread {
-            p.circle_filled(pos2(x0 + 22.0, cy), 2.8, pal.rust);
+            p.circle_filled(pos2(x0 + 22.0, cy), 3.5, pal.blue);
         }
         let ar = if self.compact { 11.0 } else { 13.5 };
-        // The small coloured dot on the avatar says which account the mail came to: only useful with two or more.
-        let badge = (self.accounts.len() > 1).then(|| self.accounts[m.account].color);
-        paint_avatar(&p, pos2(x0 + 47.0, cy), ar, &m.from_name, badge, pal.card);
-        let name = ui.fonts(|f| f.layout_job(one_line(&m.from_name, 14.0, pal.ink, 135.0)));
-        p.galley(pos2(x0 + 70.0, cy - name.size().y / 2.0), name, pal.ink);
+        paint_avatar(&p, pos2(x0 + 47.0, cy), ar, &m.from_name, None, pal.card, self.avatars.pic(&m.from_addr));
+        // Unread mail: sender and subject in bold (drawn twice, a hair apart: Inter has one weight here).
+        let name_ink = if m.unread { pal.ink } else { pal.chip_ink };
+        let name = ui.fonts(|f| f.layout_job(one_line(&m.from_name, 14.0, name_ink, 135.0)));
+        if m.unread {
+            p.galley(pos2(x0 + 70.5, cy - name.size().y / 2.0), name.clone(), name_ink);
+        }
+        p.galley(pos2(x0 + 70.0, cy - name.size().y / 2.0), name, name_ink);
 
         // right side: chip, time, count
         let in_box = m.folder == Folder::Inbox && m.snoozed_until.is_none();
@@ -2078,9 +2319,9 @@ impl App {
         p.rect_filled(chip_rect, 6.0, chip_bg);
         p.galley(chip_rect.center() - chip.size() / 2.0, chip, chip_ink);
         let when = m.snoozed_until.map(|u| format!("Until {}", fmt_when(u))).unwrap_or_else(|| fmt_when(m.received));
-        let time = ui.fonts(|f| f.layout_no_wrap(when, FontId::proportional(13.0), pal.muted));
+        let time = ui.fonts(|f| f.layout_no_wrap(when, FontId::proportional(13.0), pal.chip_ink));
         let time_x = chip_rect.left() - 10.0 - time.size().x;
-        p.galley(pos2(time_x, cy - time.size().y / 2.0), time, pal.muted);
+        p.galley(pos2(time_x, cy - time.size().y / 2.0), time, pal.chip_ink);
         let mut right_edge = time_x - 12.0;
         if count > 1 {
             let c = ui.fonts(|f| f.layout_no_wrap(count.to_string(), FontId::proportional(11.0), pal.chip_ink));
@@ -2095,17 +2336,26 @@ impl App {
         }
         // subject + snippet
         let sx = x0 + 216.0;
-        let mut job = LayoutJob::default();
-        job.append(&m.subject, 0.0, TextFormat { font_id: FontId::proportional(14.0), color: pal.ink, ..Default::default() });
-        // Only the start of the body can fit on one line: don't lay out the whole message.
         let head: String = mail::readable(&m.body.chars().take(3000).collect::<String>()).chars().take(300).collect();
         let snippet: String = head.split_whitespace().collect::<Vec<_>>().join(" ");
-        job.append(&snippet, 10.0, TextFormat { font_id: FontId::proportional(13.0), color: pal.muted, ..Default::default() });
-        job.wrap.max_width = (right_edge - sx).max(40.0);
-        job.wrap.max_rows = 1;
-        job.wrap.break_anywhere = true;
-        job.wrap.overflow_character = Some('…');
-        let g = ui.fonts(|f| f.layout_job(job));
+        let subject_ink = if m.unread { pal.ink } else { pal.chip_ink };
+        // Only the start of the body can fit on one line: don't lay out the whole message.
+        let line = |subject: Color32, rest: Color32| {
+            let mut job = LayoutJob::default();
+            job.append(&m.subject, 0.0, TextFormat { font_id: FontId::proportional(14.0), color: subject, ..Default::default() });
+            job.append(&snippet, 10.0, TextFormat { font_id: FontId::proportional(13.0), color: rest, ..Default::default() });
+            job.wrap.max_width = (right_edge - sx).max(40.0);
+            job.wrap.max_rows = 1;
+            job.wrap.break_anywhere = true;
+            job.wrap.overflow_character = Some('…');
+            job
+        };
+        let g = ui.fonts(|f| f.layout_job(line(subject_ink, pal.chip_ink)));
+        if m.unread {
+            // The subject alone, again, a hair to the right: bold.
+            let again = ui.fonts(|f| f.layout_job(line(subject_ink, Color32::TRANSPARENT)));
+            p.galley(pos2(sx + 0.5, cy - g.size().y / 2.0), again, subject_ink);
+        }
         p.galley(pos2(sx, cy - g.size().y / 2.0), g, pal.ink);
 
         // Hover actions, over the right end of the row: the five things done without opening
@@ -2163,7 +2413,7 @@ impl App {
             p.text(pos2(rect.left() + 52.0, cy), Align2::LEFT_CENTER, "Already read", FontId::proportional(14.5), pal.ink);
             p.text(pos2(rect.left() + 52.5, cy), Align2::LEFT_CENTER, "Already read", FontId::proportional(14.5), pal.ink);
             let first = &self.msgs[self.idx(read[0]).unwrap()];
-            paint_avatar(&p, pos2(rect.left() + 162.0, cy), 10.0, &first.from_name, None, pal.card);
+            paint_avatar(&p, pos2(rect.left() + 162.0, cy), 10.0, &first.from_name, None, pal.card, self.avatars.pic(&first.from_addr));
             let starred = read.iter().filter(|&&id| self.msgs[self.idx(id).unwrap()].starred).count();
             let mut summary = format!("{} and others · {} messages", first.from_name, read.len());
             if starred > 0 {
@@ -2180,8 +2430,9 @@ impl App {
                 self.show_read_today = !self.show_read_today;
             }
             if self.show_read_today {
-                for id in read {
-                    self.list_row(ui, *id, 1, t);
+                let n = read.len();
+                for (k, id) in read.iter().enumerate() {
+                    self.list_row(ui, *id, 1, t, (false, k + 1 == n));
                 }
                 ui.add_space(4.0);
             }
@@ -2230,7 +2481,7 @@ impl App {
             }
             ui.add_space(4.0);
             let (r, _) = ui.allocate_exact_size(Vec2::splat(44.0), Sense::hover());
-            paint_avatar(ui.painter(), r.center(), 17.0, &name, None, pal.card);
+            paint_avatar(ui.painter(), r.center(), 17.0, &name, None, pal.card, self.avatars.pic(&addr));
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
                 bold(ui, &name, 22.0, pal.ink);
@@ -2277,8 +2528,9 @@ impl App {
             egui::Frame::none().fill(pal.card).rounding(18.0).shadow(soft_shadow()).inner_margin(egui::Margin::symmetric(0.0, 6.0)).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.spacing_mut().item_spacing.y = 0.0;
-                for id in &from_them {
-                    self.list_row(ui, *id, 1, t);
+                let n = from_them.len();
+                for (k, id) in from_them.iter().enumerate() {
+                    self.list_row(ui, *id, 1, t, (k == 0, k + 1 == n));
                 }
             });
             ui.add_space(24.0);
@@ -2455,6 +2707,10 @@ impl App {
             if icon_button(ui, pal, star, 34.0, false).on_hover_text("Star").clicked() {
                 self.toggle_star(id);
             }
+            let to = match self.cfg.todo.target { sync::TodoTarget::Reminders => "Reminders", sync::TodoTarget::OpenTodo => "OpenTodo" };
+            if icon_button(ui, pal, Icon::CheckCircle, 34.0, false).on_hover_text(format!("Add to todo · {to} (T)")).clicked() {
+                self.add_todo(id, t);
+            }
             if m.found.is_none() && m.folder == Folder::Inbox && icon_button(ui, pal, Icon::Clock, 34.0, false).on_hover_text("Snooze").clicked() {
                 self.open_snooze(id, now);
             }
@@ -2476,35 +2732,38 @@ impl App {
             bar.memory_mut(|mem| mem.toggle_popup(menu_id));
         }
         egui::popup::popup_above_or_below_widget(&bar, menu_id, &more, egui::AboveOrBelow::Above, egui::PopupCloseBehavior::CloseOnClick, |ui| {
-            ui.set_min_width(220.0);
-            if ui.button(if m.unread { "Mark as read" } else { "Mark as unread" }).clicked() {
+            ui.set_min_width(230.0);
+            ui.spacing_mut().item_spacing.y = 0.0;
+            if menu_item(ui, pal, if m.unread { "Mark as read" } else { "Mark as unread" }, "U", false) {
                 self.set_unread(&[id], !m.unread);
             }
-            if m.folder != Folder::Trash && ui.button("Delete").clicked() {
-                self.move_to(id, Folder::Trash, t);
-            }
             if m.folder == Folder::Spam {
-                if ui.button("Not spam").clicked() {
+                if menu_item(ui, pal, "Not spam", "!", false) {
                     self.not_spam(id, t);
                 }
-            } else if m.folder != Folder::Sent && ui.button("Mark as spam").clicked() {
+            } else if m.folder != Folder::Sent && menu_item(ui, pal, "Mark as spam", "S", false) {
                 self.mark_spam(id, t);
             }
-            if ui.button(if self.original_view { "Show reader view" } else { "Show original message" }).clicked() {
+            if menu_item(ui, pal, if self.original_view { "Show reader view" } else { "Show original message" }, "", false) {
                 self.original_view = !self.original_view;
             }
-            if m.folder != Folder::Sent && ui.button("Block in MailChat…").clicked() {
+            if m.found.is_none() {
+                menu_separator(ui, pal);
+                ui.add_space(2.0);
+                ui.label(RichText::new("Wrong category? Move to").size(11.5).color(pal.muted));
+                ui.add_space(2.0);
+                for b in Bucket::ALL {
+                    if b != m.bucket && menu_item(ui, pal, b.name(), "", false) {
+                        self.reclassify(id, b, t);
+                    }
+                }
+            }
+            menu_separator(ui, pal);
+            if m.folder != Folder::Sent && menu_item(ui, pal, "Block sender…", "", true) {
                 self.block(m.from_addr.clone(), t);
             }
-            if m.found.is_some() {
-                return;
-            }
-            ui.separator();
-            ui.label(RichText::new("This category is wrong").size(12.0).color(pal.muted));
-            for b in Bucket::ALL {
-                if b != m.bucket && ui.button(format!("Move to {}", b.name())).clicked() {
-                    self.reclassify(id, b, t);
-                }
+            if m.folder != Folder::Trash && menu_item(ui, pal, "Delete", "", true) {
+                self.move_to(id, Folder::Trash, t);
             }
         });
         let mut reply_clicked = false;
@@ -2805,6 +3064,7 @@ impl App {
             attachments: vec![],
             in_reply_to: None,
             calendar: Some(("REPLY".into(), ics)),
+            html: None,
         };
         sync::send_reply(acc.clone(), password, mail, self.sync_tx.clone(), ctx);
 
@@ -2857,7 +3117,7 @@ impl App {
         let mut open_sender = false;
         ui.horizontal(|ui| {
             let (r, resp) = ui.allocate_exact_size(Vec2::splat(40.0), Sense::click());
-            paint_avatar(ui.painter(), r.center(), 15.0, &m.from_name, None, pal.card);
+            paint_avatar(ui.painter(), r.center(), 15.0, &m.from_name, None, pal.card, self.avatars.pic(&m.from_addr));
             if resp.on_hover_text("About this sender").clicked() {
                 open_sender = true;
             }
@@ -3216,7 +3476,7 @@ impl App {
                     })
                 });
                 let b = inner.inner.response.rect;
-                paint_avatar(ui.painter(), pos2(slot.center().x, b.bottom() - 16.0), 15.0, &m.from_name, None, pal.card);
+                paint_avatar(ui.painter(), pos2(slot.center().x, b.bottom() - 16.0), 15.0, &m.from_name, None, pal.card, self.avatars.pic(&m.from_addr));
             });
             ui.add_space(18.0);
         }
@@ -3329,7 +3589,7 @@ impl App {
                 egui::ScrollArea::vertical().max_height(card_rect.height() - 32.0).auto_shrink([false, true]).show(ui, |ui| {
                     ui.horizontal(|ui| {
                         let (r, _) = ui.allocate_exact_size(Vec2::splat(32.0), Sense::hover());
-                        paint_avatar(ui.painter(), r.center(), 14.0, &m.from_name, None, pal.card);
+                        paint_avatar(ui.painter(), r.center(), 14.0, &m.from_name, None, pal.card, self.avatars.pic(&m.from_addr));
                         ui.vertical(|ui| {
                             ui.spacing_mut().item_spacing.y = 1.0;
                             bold(ui, &m.from_name, 13.5, pal.ink);
@@ -3373,7 +3633,7 @@ impl App {
                 let label = if more > 0 { format!("{name}  +{more}") } else { name.clone() };
                 let g = ui.fonts(|f| f.layout_no_wrap(label, FontId::proportional(14.0), pal.ink));
                 let r = shape_button(ui, vec2(g.size().x + 40.0, 28.0), pal.card, pal.hover, |p, r| {
-                    paint_avatar(p, r.left_center() + vec2(14.0, 0.0), 8.5, &name, None, pal.card);
+                    paint_avatar(p, r.left_center() + vec2(14.0, 0.0), 8.5, &name, None, pal.card, None);
                     p.galley(pos2(r.left() + 28.0, r.center().y - g.size().y / 2.0), g, pal.ink);
                 });
                 let r = r.on_hover_text(&self.compose.to);
@@ -3446,6 +3706,31 @@ impl App {
                 te.request_focus();
                 self.compose.focus_body = false;
             }
+            // The signature of the From account, under the text. It follows the From field and
+            // goes into the mail at Send.
+            ui.add_space(10.0);
+            let link = |ui: &mut Ui, text: &str| ui.add(egui::Label::new(RichText::new(text).size(12.5).color(pal.blue)).sense(Sense::click())).clicked();
+            match self.signature(self.compose.from_account) {
+                Some(sig) if !self.compose.no_signature => {
+                    ui.label(RichText::new("-- ").size(15.5).color(pal.muted));
+                    sigedit::show(ui, &sig, 15.5, pal.muted, pal.link);
+                    if link(ui, "Remove signature") {
+                        self.compose.no_signature = true;
+                    }
+                }
+                Some(_) => {
+                    if link(ui, "Add signature") {
+                        self.compose.no_signature = false;
+                    }
+                }
+                None if !self.cfg.accounts.is_empty() => {
+                    if link(ui, "Add a signature for this account") {
+                        self.settings_page = SettingsPage::Accounts;
+                        self.settings_open = true;
+                    }
+                }
+                None => {}
+            }
         });
 
         // ---- "Before sending" panel
@@ -3504,6 +3789,11 @@ impl App {
         self.to_draft.clear();
     }
 
+    /// The signature of an account, when it has one.
+    fn signature(&self, ai: usize) -> Option<String> {
+        self.cfg.accounts.get(ai).map(|a| a.signature.trim_end().to_string()).filter(|s| !s.trim().is_empty())
+    }
+
     fn send_draft(&mut self, t: f64) {
         // Hitting Send straight after typing an address, without Enter, used to send to nobody.
         self.commit_to_draft();
@@ -3524,6 +3814,19 @@ impl App {
         let mut draft = std::mem::take(&mut self.compose);
         draft.open = false;
         draft.review_open = false;
+        // The signature goes in now: under the text, above a forwarded message.
+        if let (false, Some(sig)) = (draft.no_signature, self.signature(draft.from_account)) {
+            let block = format!("\n\n-- \n{}", sync::sig_plain(&sig));
+            match draft.body.find("\n\n---------- Forwarded message ----------") {
+                Some(p) => draft.body.insert_str(p, &block),
+                None => {
+                    let end = draft.body.trim_end().len();
+                    draft.body.truncate(end);
+                    draft.body.push_str(&block);
+                }
+            }
+            draft.signed = Some(block);
+        }
         self.outbox.push(Outgoing { id, sending: false, draft, send_at: t + UNDO_SEND_SECONDS });
         self.toast = Some(Toast { text: String::new(), until: t + UNDO_SEND_SECONDS, undo: Some(UndoAction::CancelSend(id)) });
     }
