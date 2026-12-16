@@ -895,11 +895,6 @@ impl App {
         if resp.hovered() || chosen {
             crate::shape::fill2(&p, band, corners.0, corners.1, pal.hover);
         }
-        if self.accounts.len() > 1 {
-            if let Some(a) = self.accounts.get(m.account) {
-                super::account_fade(&p, band, corners, a.color);
-            }
-        }
         let cy = rect.center().y;
         let x0 = rect.left();
         if m.unread {

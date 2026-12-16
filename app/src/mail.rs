@@ -16,9 +16,9 @@ impl Bucket {
     pub const ALL: [Bucket; 3] = [Bucket::Primary, Bucket::Orders, Bucket::Other];
     pub fn name(self) -> &'static str {
         match self {
-            Bucket::Primary => "Primary",
+            Bucket::Primary => "People",
             Bucket::Orders => "Orders",
-            Bucket::Other => "Other",
+            Bucket::Other => "Others",
         }
     }
 }

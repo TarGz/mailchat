@@ -79,33 +79,3 @@ pub fn image(p: &Painter, rect: Rect, r: f32, tex: TextureId) {
     p.add(mesh);
 }
 
-/// Top and bottom of the shape at `x`, near its left end.
-pub fn left_span(rect: Rect, rt: f32, rb: f32, x: f32) -> (f32, f32) {
-    let edge = |s: f32| {
-        let dx = s - (x - rect.left());
-        if dx <= 0.0 || s <= 0.0 {
-            return 0.0;
-        }
-        let k = (dx / s).clamp(0.0, 1.0);
-        s - s * (1.0 - k.powf(N)).max(0.0).powf(1.0 / N)
-    };
-    (rect.top() + edge(reach(rect, rt)), rect.bottom() - edge(reach(rect, rb)))
-}
-
-/// The left part of the outline, from the top edge at `end` round to the bottom edge at `end`.
-pub fn left_path(rect: Rect, rt: f32, rb: f32, end: f32) -> Vec<Pos2> {
-    let (st, sb) = (reach(rect, rt), reach(rect, rb));
-    let (l, t, b) = (rect.left(), rect.top(), rect.bottom());
-    let mut pts = vec![pos2(end.max(l + st), t)];
-    for i in (0..=STEPS).rev() {
-        let (x, y) = curve(st, i as f32 / STEPS as f32);
-        pts.push(pos2(l + st - x, t + st - y));
-    }
-    for i in 0..=STEPS {
-        let (x, y) = curve(sb, i as f32 / STEPS as f32);
-        pts.push(pos2(l + sb - x, b - sb + y));
-    }
-    pts.push(pos2(end.max(l + sb), b));
-    pts.dedup_by(|a, b| (*a - *b).length() < 0.01);
-    pts
-}

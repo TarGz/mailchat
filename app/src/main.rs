@@ -114,6 +114,19 @@ struct Pal {
 }
 
 impl Pal {
+    /// Chip colours of a category: People rust, Orders green, Others blue.
+    fn bucket(&self, b: Bucket) -> (Color32, Color32) {
+        let dark = self.card != Color32::WHITE;
+        let rgb = Color32::from_rgb;
+        match (b, dark) {
+            (Bucket::Primary, _) => (self.rust_bg, self.rust),
+            (Bucket::Orders, true) => (rgb(0x22, 0x38, 0x2B), rgb(0x6F, 0xB8, 0x8A)),
+            (Bucket::Orders, false) => (rgb(0xE3, 0xF2, 0xE8), rgb(0x2E, 0x7D, 0x4F)),
+            (Bucket::Other, true) => (rgb(0x28, 0x2E, 0x45), rgb(0x8A, 0x9F, 0xE0)),
+            (Bucket::Other, false) => (rgb(0xE6, 0xEA, 0xF8), rgb(0x4A, 0x5F, 0xB8)),
+        }
+    }
+
     fn of(b: Background) -> Self {
         if b.dark() {
             Pal {
@@ -1018,70 +1031,6 @@ fn paint_avatar(p: &egui::Painter, center: egui::Pos2, r: f32, name: &str, badge
     }
 }
 
-/// The account's colour, washed in from the left edge of a row and fading out.
-/// Mixed in gamma space, like the screen: egui's own premultiplying works in linear light,
-/// which at low strength drifts the hue (blue went cyan, orange went yellow).
-fn account_fade(p: &egui::Painter, band: Rect, (rt, rb): (f32, f32), c: Color32) {
-    // Set in Settings → Appearance → Mail rows (defaults picked in design/account-wash-mockup.html).
-    let look = row_look();
-    let wash = look.wash / 100.0;
-    let wash_len = look.wash_len.max(1.0);
-    let line = look.line / 100.0;
-    let line_len = look.line_len.max(1.0);
-    let tint = |a: f32| {
-        let a = a.clamp(0.0, 1.0);
-        Color32::from_rgba_premultiplied((c.r() as f32 * a) as u8, (c.g() as f32 * a) as u8, (c.b() as f32 * a) as u8, (a * 255.0) as u8)
-    };
-    // The wash: eased, full at the edge, gone by wash_len; its left end follows the corner curve.
-    let wash_k = |d: f32| {
-        let stops = [(0.0, 1.0), (0.3, 0.62), (0.65, 0.24), (1.0, 0.0)];
-        let f = (d / wash_len).clamp(0.0, 1.0);
-        for w in stops.windows(2) {
-            if f <= w[1].0 {
-                let t = (f - w[0].0) / (w[1].0 - w[0].0);
-                return w[0].1 + (w[1].1 - w[0].1) * t;
-            }
-        }
-        0.0
-    };
-    let mut mesh = egui::Mesh::default();
-    let mut xs: Vec<f32> = (0..=24).map(|i| i as f32).collect();
-    xs.extend((1..=((wash_len - 24.0).max(0.0) / 8.0).ceil() as i32).map(|i| (24.0 + i as f32 * 8.0).min(wash_len)));
-    xs.retain(|d| *d <= wash_len);
-    for d in &xs {
-        let x = band.left() + d;
-        let (top, bottom) = shape::left_span(band, rt, rb, x);
-        let col = tint(wash * wash_k(*d));
-        mesh.colored_vertex(pos2(x, top), col);
-        mesh.colored_vertex(pos2(x, bottom), col);
-    }
-    for i in 0..xs.len() as u32 - 1 {
-        let j = i * 2;
-        mesh.add_triangle(j, j + 1, j + 2);
-        mesh.add_triangle(j + 1, j + 3, j + 2);
-    }
-    p.add(mesh);
-    // The outline: the row's edge, strongest on the left and gone by line_len.
-    // One path, coloured along its length: drawn as separate segments, the ends overlapped
-    // and showed as darker dots along the edge.
-    let b = band.shrink(0.5);
-    let pts = shape::left_path(b, rt, rb, (band.left() + line_len).min(b.right()));
-    let left = band.left();
-    let color = egui::epaint::ColorMode::UV(std::sync::Arc::new(move |_, pos: egui::Pos2| {
-        let d = pos.x - left;
-        let knee = 0.46 * line_len;
-        let k = if d <= knee { 1.0 - 0.6 * d / knee } else { (0.4 * (1.0 - (d - knee) / (line_len - knee))).max(0.0) };
-        let a = (line * k).clamp(0.0, 1.0);
-        Color32::from_rgba_premultiplied((c.r() as f32 * a) as u8, (c.g() as f32 * a) as u8, (c.b() as f32 * a) as u8, (a * 255.0) as u8)
-    }));
-    p.add(egui::epaint::PathShape {
-        points: pts,
-        closed: false,
-        fill: Color32::TRANSPARENT,
-        stroke: egui::epaint::PathStroke { color, ..egui::epaint::PathStroke::new(1.0, Color32::TRANSPARENT) },
-    });
-}
-
 thread_local! {
     /// The mail row look from the settings, set at the start of each frame.
     static ROW_LOOK: std::cell::Cell<sync::RowLook> = std::cell::Cell::new(sync::RowLook::default());
@@ -1691,7 +1640,7 @@ impl App {
                     let (title, sub) = match self.view {
                         View::Today if !read.is_empty() => ("No unread mail left today.", "Read mail is folded below."),
                         View::Bucket(_) if !read.is_empty() => ("Everything is read", "Read mail is folded below."),
-                        View::Today => ("No mail today", "Earlier mail is still available in Primary, Orders, and Other."),
+                        View::Today => ("No mail today", "Earlier mail is still available in People, Orders, and Others."),
                         View::Snoozed => ("Nothing snoozed", "Messages you snooze will wait here until they return to your inbox."),
                         _ => ("Everything is read", "Nothing here right now."),
                     };
@@ -2188,9 +2137,9 @@ impl App {
         let pal = self.pal();
         let tabs = [
             (View::Today, "Today", Icon::Clock),
-            (View::Bucket(Bucket::Primary), "Primary", Icon::Bookmark),
+            (View::Bucket(Bucket::Primary), "People", Icon::Bookmark),
             (View::Bucket(Bucket::Orders), "Orders", Icon::Card),
-            (View::Bucket(Bucket::Other), "Other", Icon::Doc),
+            (View::Bucket(Bucket::Other), "Others", Icon::Doc),
             (View::Starred, "Starred", Icon::Star),
         ];
         egui::Frame::none().fill(pal.card).rounding(20.0).inner_margin(egui::Margin::same(4.0)).show(ui, |ui| {
@@ -2302,12 +2251,6 @@ impl App {
             let (rt, rb) = row_corners(first, last);
             shape::fill2(&p, band, rt, rb, pal.hover);
         }
-        // Which account the mail came to: a soft wash of its colour from the left edge.
-        if self.accounts.len() > 1 {
-            if let Some(a) = self.accounts.get(m.account) {
-                account_fade(&p, band, row_corners(first, last), a.color);
-            }
-        }
         let cy = rect.center().y;
         let x0 = rect.left();
         if m.unread {
@@ -2326,7 +2269,7 @@ impl App {
         // right side: chip, time, count
         let in_box = m.folder == Folder::Inbox && m.snoozed_until.is_none();
         let chip_text = if in_box { m.bucket.name().to_string() } else { self.view_title() };
-        let (chip_bg, chip_ink) = if in_box && m.bucket == Bucket::Primary { (pal.rust_bg, pal.rust) } else { (pal.chip_bg, pal.chip_ink) };
+        let (chip_bg, chip_ink) = if in_box { pal.bucket(m.bucket) } else { (pal.chip_bg, pal.chip_ink) };
         let chip = ui.fonts(|f| f.layout_no_wrap(chip_text, FontId::proportional(11.5), chip_ink));
         let chip_rect = Rect::from_min_size(pos2(rect.right() - 22.0 - chip.size().x - 16.0, cy - 10.0), vec2(chip.size().x + 16.0, 20.0));
         p.rect_filled(chip_rect, 6.0, chip_bg);
@@ -3116,7 +3059,7 @@ impl App {
                 } else if let Some(f) = &m.found {
                     chip(ui, &finder::place_name(&f.mailbox, f.kind), pal.chip_bg, pal.chip_ink);
                 } else {
-                    let (bg, ink) = if m.bucket == Bucket::Primary { (pal.rust_bg, pal.rust) } else { (pal.chip_bg, pal.chip_ink) };
+                    let (bg, ink) = pal.bucket(m.bucket);
                     chip(ui, m.bucket.name(), bg, ink);
                 }
                 if let Some(a) = m.attention {

@@ -1361,7 +1361,7 @@ impl App {
             ui.add_space(8.0);
             hline(ui, pal.faint);
             ui.add_space(8.0);
-            self.row(ui, Icon::Bookmark, "Primary only",
+            self.row(ui, Icon::Bookmark, "People only",
                 "Orders and Other arrive without a banner. Spam never notifies.", |ui| {
                 onoff(ui, "notify_primary", &mut n.primary_only);
             });
@@ -1602,7 +1602,7 @@ impl App {
             ui.add_space(12.0);
             swatches(ui, pal, "Dark mode color", &Background::DARK, &mut a.dark);
         });
-        // Mail rows: the account wash, its outline and the corners, one set per mode.
+        // Mail rows: the corners, one set per mode.
         // The sliders set the mode on screen now; every change shows at once.
         let dark = self.background.dark();
         self.section(ui, if dark { "Mail rows · dark mode" } else { "Mail rows · light mode" });
@@ -1614,10 +1614,6 @@ impl App {
                     ui.add(egui::Slider::new(v, range).step_by(step).suffix(unit));
                 });
             };
-            slider(ui, "Wash strength", "The account colour at the row's left edge.", &mut l.wash, 0.0..=20.0, 0.5, " %");
-            slider(ui, "Wash length", "How far the wash reaches before it fades out.", &mut l.wash_len, 40.0..=400.0, 10.0, " pt");
-            slider(ui, "Outline strength", "The thin edge in the account colour.", &mut l.line, 0.0..=60.0, 1.0, " %");
-            slider(ui, "Outline length", "How far the outline reaches before it fades out.", &mut l.line_len, 40.0..=500.0, 10.0, " pt");
             slider(ui, "Corners, list ends", "The first and last row. The list card follows: this + 8.", &mut l.end_r, 0.0..=22.0, 1.0, " pt");
             slider(ui, "Corners, between rows", "The rows in the middle of a list.", &mut l.mid_r, 0.0..=12.0, 1.0, " pt");
             ui.add_space(4.0);

@@ -1,8 +1,18 @@
 // MailChat version. Must match `version` in app/Cargo.toml, which the binary reads.
 // Every commit bumps both together and adds an entry at the top of CHANGELOG.
-const VERSION = "0.17.0";
+const VERSION = "0.18.0";
 
 const CHANGELOG = [
+  {
+    version: "0.18.0",
+    date: "2026-12-16",
+    changes: [
+      "Categories renamed People, Orders and Others, all the same length",
+      "Each category chip has its own colour: People rust, Orders green, Others blue",
+      "The account colour wash and outline on mail rows are gone, with their four sliders",
+      "Notification setting renamed People only",
+    ],
+  },
   {
     version: "0.17.0",
     date: "2026-12-16",
