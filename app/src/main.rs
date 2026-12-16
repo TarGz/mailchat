@@ -68,11 +68,11 @@ enum Background {
 }
 
 impl Background {
-    const LIGHT: [Background; 3] = [Background::Paper, Background::Sand, Background::LightGray];
+    const LIGHT: [Background; 3] = [Background::LightGray, Background::Paper, Background::Sand];
     const DARK: [Background; 2] = [Background::Graphite, Background::Black];
     fn name(self) -> &'static str {
         match self {
-            Background::Paper => "Default",
+            Background::Paper => "Paper",
             Background::Sand => "Sand",
             Background::LightGray => "Light Gray",
             Background::Graphite => "Graphite",
@@ -438,7 +438,7 @@ impl App {
             search_tx,
             search_rx,
             settings_open: false,
-            background: Background::Paper,
+            background: Background::LightGray,
             show_read_today: false,
             compact: false,
             unread_only: false,
@@ -993,17 +993,17 @@ fn paint_avatar(p: &egui::Painter, center: egui::Pos2, r: f32, name: &str, badge
             p.add(img);
             return;
         }
-        // A logo: a continuous-corner tile. A logo with its own background fills it; one drawn
-        // on transparency sits on white, inset, its corners parallel to the tile's (inner = outer − inset).
-        let rad = r * 0.5;
+        // A logo is round too, like photos and initials: every avatar has the same shape.
+        // A logo with its own background fills the circle; one drawn on transparency sits on
+        // white, inset so its square fits inside the circle.
         if pic.bleed {
-            shape::image(p, rect, rad, pic.tex);
+            shape::image(p, rect, r, pic.tex);
         } else {
-            let inset = (r * 0.2).round();
-            shape::fill(p, rect, rad, Color32::WHITE);
-            shape::image(p, rect.shrink(inset), (rad - inset).max(0.0), pic.tex);
+            let inset = (r * 0.3).round();
+            p.circle_filled(center, r, Color32::WHITE);
+            shape::image(p, rect.shrink(inset), 0.0, pic.tex);
         }
-        shape::stroke(p, rect.shrink(0.5), rad, Stroke::new(1.0, Color32::from_black_alpha(20)));
+        p.circle_stroke(center, r - 0.5, Stroke::new(1.0, Color32::from_black_alpha(20)));
         return;
     }
     let c = avatar_color(name);
@@ -1022,19 +1022,20 @@ fn paint_avatar(p: &egui::Painter, center: egui::Pos2, r: f32, name: &str, badge
 /// Mixed in gamma space, like the screen: egui's own premultiplying works in linear light,
 /// which at low strength drifts the hue (blue went cyan, orange went yellow).
 fn account_fade(p: &egui::Painter, band: Rect, (rt, rb): (f32, f32), c: Color32) {
-    // Picked in design/account-wash-mockup.html: wash 4.5 %, 130 px; outline 10 %, fading right.
-    // Same continuous-corner shape as the row's hover (shape.rs), radius ROW_R.
-    const WASH: f32 = 0.045;
-    const LEN: f32 = 130.0;
-    const LINE: f32 = 0.10;
+    // Set in Settings → Appearance → Mail rows (defaults picked in design/account-wash-mockup.html).
+    let look = row_look();
+    let wash = look.wash / 100.0;
+    let wash_len = look.wash_len.max(1.0);
+    let line = look.line / 100.0;
+    let line_len = look.line_len.max(1.0);
     let tint = |a: f32| {
         let a = a.clamp(0.0, 1.0);
         Color32::from_rgba_premultiplied((c.r() as f32 * a) as u8, (c.g() as f32 * a) as u8, (c.b() as f32 * a) as u8, (a * 255.0) as u8)
     };
-    // The wash: eased, full at the edge, gone by LEN; its left end follows the corner curve.
+    // The wash: eased, full at the edge, gone by wash_len; its left end follows the corner curve.
     let wash_k = |d: f32| {
         let stops = [(0.0, 1.0), (0.3, 0.62), (0.65, 0.24), (1.0, 0.0)];
-        let f = (d / LEN).clamp(0.0, 1.0);
+        let f = (d / wash_len).clamp(0.0, 1.0);
         for w in stops.windows(2) {
             if f <= w[1].0 {
                 let t = (f - w[0].0) / (w[1].0 - w[0].0);
@@ -1045,11 +1046,12 @@ fn account_fade(p: &egui::Painter, band: Rect, (rt, rb): (f32, f32), c: Color32)
     };
     let mut mesh = egui::Mesh::default();
     let mut xs: Vec<f32> = (0..=24).map(|i| i as f32).collect();
-    xs.extend((1..=((LEN - 24.0) / 8.0).ceil() as i32).map(|i| (24.0 + i as f32 * 8.0).min(LEN)));
+    xs.extend((1..=((wash_len - 24.0).max(0.0) / 8.0).ceil() as i32).map(|i| (24.0 + i as f32 * 8.0).min(wash_len)));
+    xs.retain(|d| *d <= wash_len);
     for d in &xs {
         let x = band.left() + d;
         let (top, bottom) = shape::left_span(band, rt, rb, x);
-        let col = tint(WASH * wash_k(*d));
+        let col = tint(wash * wash_k(*d));
         mesh.colored_vertex(pos2(x, top), col);
         mesh.colored_vertex(pos2(x, bottom), col);
     }
@@ -1059,37 +1061,47 @@ fn account_fade(p: &egui::Painter, band: Rect, (rt, rb): (f32, f32), c: Color32)
         mesh.add_triangle(j + 1, j + 3, j + 2);
     }
     p.add(mesh);
-    // The outline: the row's edge, strongest on the left and gone by 1.3 × LEN.
-    let line_at = |x: f32| {
-        let d = x - band.left();
-        let k = if d <= 0.6 * LEN { 1.0 - 0.6 * d / (0.6 * LEN) } else { (0.4 * (1.0 - (d - 0.6 * LEN) / (0.7 * LEN))).max(0.0) };
-        tint(LINE * k)
-    };
+    // The outline: the row's edge, strongest on the left and gone by line_len.
+    // One path, coloured along its length: drawn as separate segments, the ends overlapped
+    // and showed as darker dots along the edge.
     let b = band.shrink(0.5);
-    let pts = shape::left_path(b, rt, rb, (band.left() + 1.3 * LEN).min(b.right()));
-    let mut fine = Vec::new();
-    for w in pts.windows(2) {
-        let n = ((w[1] - w[0]).length() / 8.0).ceil().max(1.0) as usize;
-        for i in 0..n {
-            fine.push(w[0] + (w[1] - w[0]) * (i as f32 / n as f32));
-        }
-    }
-    fine.push(*pts.last().unwrap());
-    for w in fine.windows(2) {
-        let col = line_at((w[0].x + w[1].x) / 2.0);
-        if col.a() > 0 {
-            p.line_segment([w[0], w[1]], Stroke::new(1.0, col));
-        }
-    }
+    let pts = shape::left_path(b, rt, rb, (band.left() + line_len).min(b.right()));
+    let left = band.left();
+    let color = egui::epaint::ColorMode::UV(std::sync::Arc::new(move |_, pos: egui::Pos2| {
+        let d = pos.x - left;
+        let knee = 0.46 * line_len;
+        let k = if d <= knee { 1.0 - 0.6 * d / knee } else { (0.4 * (1.0 - (d - knee) / (line_len - knee))).max(0.0) };
+        let a = (line * k).clamp(0.0, 1.0);
+        Color32::from_rgba_premultiplied((c.r() as f32 * a) as u8, (c.g() as f32 * a) as u8, (c.b() as f32 * a) as u8, (a * 255.0) as u8)
+    }));
+    p.add(egui::epaint::PathShape {
+        points: pts,
+        closed: false,
+        fill: Color32::TRANSPARENT,
+        stroke: egui::epaint::PathStroke { color, ..egui::epaint::PathStroke::new(1.0, Color32::TRANSPARENT) },
+    });
 }
 
-/// The corner radius of the first and last mail of a list: the list card's 18 minus the 8 px
-/// the rows sit in from its edges, as the tab bar's pills are its 20 minus 4.
-const ROW_R: f32 = 10.0;
+thread_local! {
+    /// The mail row look from the settings, set at the start of each frame.
+    static ROW_LOOK: std::cell::Cell<sync::RowLook> = std::cell::Cell::new(sync::RowLook::default());
+}
 
-/// The corners of a row: rounded only at the ends of its list.
+pub fn row_look() -> sync::RowLook {
+    ROW_LOOK.with(|l| l.get())
+}
+
+/// The corners of a row: rounded at the ends of its list (end_r), barely between (mid_r).
+/// The rows sit 8 px in from the list card, whose radius is end_r + 8: the curves stay
+/// parallel, as the tab bar's pills are its 20 minus 4.
 pub fn row_corners(first: bool, last: bool) -> (f32, f32) {
-    (if first { ROW_R } else { 0.0 }, if last { ROW_R } else { 0.0 })
+    let l = row_look();
+    (if first { l.end_r } else { l.mid_r }, if last { l.end_r } else { l.mid_r })
+}
+
+/// The list card's corner radius.
+pub fn list_r() -> f32 {
+    row_look().end_r + 8.0
 }
 
 fn one_line(text: &str, size: f32, color: Color32, max_w: f32) -> LayoutJob {
@@ -1215,6 +1227,7 @@ impl App {
         let t = ctx.input(|i| i.time);
         self.swipe.begin_frame();
         self.avatars.enabled = self.real_mode();
+        ROW_LOOK.with(|l| l.set(if self.background.dark() { self.cfg.rows_dark } else { self.cfg.rows }));
         self.avatars.poll(ctx);
         while let Ok(out) = self.todo_rx.try_recv() {
             match out {
@@ -1686,7 +1699,7 @@ impl App {
                     ui.label(RichText::new(sub).size(13.0).color(pal.muted));
                 });
             } else {
-                egui::Frame::none().fill(pal.card).rounding(18.0).shadow(soft_shadow()).inner_margin(egui::Margin::symmetric(0.0, 6.0)).show(ui, |ui| {
+                egui::Frame::none().fill(pal.card).rounding(list_r()).shadow(soft_shadow()).inner_margin(egui::Margin::symmetric(0.0, 6.0)).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.spacing_mut().item_spacing.y = 0.0;
                     let n = rows.len();
@@ -2399,7 +2412,7 @@ impl App {
 
     fn already_read(&mut self, ui: &mut Ui, read: &[usize], t: f64) {
         let pal = self.pal();
-        egui::Frame::none().fill(pal.card).rounding(18.0).shadow(soft_shadow()).inner_margin(egui::Margin::symmetric(0.0, 6.0)).show(ui, |ui| {
+        egui::Frame::none().fill(pal.card).rounding(list_r()).shadow(soft_shadow()).inner_margin(egui::Margin::symmetric(0.0, 6.0)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 0.0;
             let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 42.0), Sense::click());
@@ -2525,7 +2538,7 @@ impl App {
         bold(&mut ui, &format!("{} messages", from_them.len()), 15.0, pal.ink);
         ui.add_space(8.0);
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(&mut ui, |ui| {
-            egui::Frame::none().fill(pal.card).rounding(18.0).shadow(soft_shadow()).inner_margin(egui::Margin::symmetric(0.0, 6.0)).show(ui, |ui| {
+            egui::Frame::none().fill(pal.card).rounding(list_r()).shadow(soft_shadow()).inner_margin(egui::Margin::symmetric(0.0, 6.0)).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.spacing_mut().item_spacing.y = 0.0;
                 let n = from_them.len();

@@ -1,8 +1,19 @@
 // MailChat version. Must match `version` in app/Cargo.toml, which the binary reads.
 // Every commit bumps both together and adds an entry at the top of CHANGELOG.
-const VERSION = "0.16.0";
+const VERSION = "0.17.0";
 
 const CHANGELOG = [
+  {
+    version: "0.17.0",
+    date: "2026-12-16",
+    changes: [
+      "Settings → Appearance → Mail rows: wash strength and length, outline strength and length, corners at the list ends and between rows. One set for light mode, one for dark mode",
+      "Every sender picture is round: photos, initials and logos",
+      "Rows between the ends of a list get a small rounding instead of sharp corners",
+      "The row outline is one smooth line: the darker dots along the edge are gone",
+      "Light Gray is the default light background; the old default is now named Paper",
+    ],
+  },
   {
     version: "0.16.0",
     date: "2026-12-16",

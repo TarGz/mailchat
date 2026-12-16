@@ -844,7 +844,7 @@ impl App {
                     ui.label(RichText::new(sub).size(13.0).color(pal.muted));
                 });
             } else {
-                egui::Frame::none().fill(pal.card).rounding(18.0).shadow(soft_shadow()).inner_margin(egui::Margin::symmetric(0.0, 6.0)).show(ui, |ui| {
+                egui::Frame::none().fill(pal.card).rounding(crate::list_r()).shadow(soft_shadow()).inner_margin(egui::Margin::symmetric(0.0, 6.0)).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.spacing_mut().item_spacing.y = 0.0;
                     let total = rows.len();

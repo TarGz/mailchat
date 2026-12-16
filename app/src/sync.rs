@@ -76,7 +76,7 @@ pub struct Appearance {
 
 impl Default for Appearance {
     fn default() -> Self {
-        Appearance { mode: Mode::Light, light: Background::Paper, dark: Background::Graphite }
+        Appearance { mode: Mode::Light, light: Background::LightGray, dark: Background::Graphite }
     }
 }
 
@@ -125,6 +125,42 @@ pub struct Config {
     pub appearance: Appearance,
     #[serde(default)]
     pub todo: TodoSettings,
+    /// The mail row look in light mode.
+    #[serde(default)]
+    pub rows: RowLook,
+    /// The mail row look in dark mode: colours read weaker on a dark background.
+    #[serde(default = "RowLook::dark_default")]
+    pub rows_dark: RowLook,
+}
+
+/// How a mail row shows its account and its corners (Settings → Appearance → Mail rows).
+#[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Debug)]
+#[serde(default)]
+pub struct RowLook {
+    /// The account colour's wash at the left edge, in % of the colour.
+    pub wash: f32,
+    /// How far the wash reaches before it is gone, in points.
+    pub wash_len: f32,
+    /// The outline at the left edge, in % of the colour.
+    pub line: f32,
+    /// How far the outline reaches before it is gone, in points.
+    pub line_len: f32,
+    /// The corner radius of the first and last row; the list card is this + 8.
+    pub end_r: f32,
+    /// The corner radius between rows.
+    pub mid_r: f32,
+}
+
+impl Default for RowLook {
+    fn default() -> Self {
+        RowLook { wash: 1.5, wash_len: 40.0, line: 8.0, line_len: 40.0, end_r: 10.0, mid_r: 3.0 }
+    }
+}
+
+impl RowLook {
+    pub fn dark_default() -> Self {
+        RowLook { wash: 0.0, wash_len: 370.0, line: 40.0, line_len: 70.0, end_r: 11.0, mid_r: 1.0 }
+    }
 }
 
 /// Where "Add to todo" sends a mail.
@@ -1002,9 +1038,9 @@ mod tests {
     #[test]
     fn settings_without_appearance_keep_accounts_and_look() {
         let a = read("").appearance;
-        assert_eq!(a, Appearance { mode: Mode::Light, light: Background::Paper, dark: Background::Graphite });
-        // Whatever macOS is set to, an existing install looks as it did.
-        assert_eq!(a.background(Some(Theme::Dark)), Background::Paper);
+        assert_eq!(a, Appearance { mode: Mode::Light, light: Background::LightGray, dark: Background::Graphite });
+        // Light mode until chosen otherwise, whatever macOS is set to; Light Gray is the default.
+        assert_eq!(a.background(Some(Theme::Dark)), Background::LightGray);
     }
 
     #[test]
