@@ -54,6 +54,13 @@ enum API {
         return t.token
     }
 
+    /// A new MailChat account; the server asks for its invitation code.
+    static func signUp(email: String, password: String, invite: String) async throws -> String {
+        let body = try JSONSerialization.data(withJSONObject: ["email": email, "password": password, "invite": invite])
+        let t: Token = try await call("POST", "/api/signup", token: nil, body: body)
+        return t.token
+    }
+
     static func signOut(token: String) async {
         let _: [String: Bool]? = try? await call("POST", "/api/logout", token: token, body: nil)
     }

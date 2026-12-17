@@ -1,16 +1,20 @@
 import SwiftUI
 
-/// Sign in with the MailChat account made on the Mac: the mailboxes come with it.
+/// Sign in with a MailChat account, or create one with the invitation code.
 struct SignInView: View {
     @Environment(Session.self) private var session
     @Environment(\.pal) private var pal
     @State private var email = ""
     @State private var password = ""
+    @State private var invite = ""
+    @State private var creating = false
     @State private var busy = false
     @State private var error: String?
     @FocusState private var field: Field?
 
-    private enum Field { case email, password }
+    private enum Field { case email, password, invite }
+
+    private var ready: Bool { !email.isEmpty && !password.isEmpty && (!creating || !invite.isEmpty) }
 
     var body: some View {
         ScrollView {
@@ -21,7 +25,7 @@ struct SignInView: View {
                         .background(LinearGradient(colors: [Color(hex: 0xFFD96A), Color(hex: 0xDF9612)], startPoint: .top, endPoint: .bottom), in: RoundedRectangle(cornerRadius: 22))
                         .shadow(color: Color(hex: 0xDF9612).opacity(0.3), radius: 12, y: 10)
                     Text("MailChat").font(.system(size: 34, weight: .bold)).foregroundStyle(pal.ink).padding(.top, 20)
-                    Text("Sign in with your MailChat account. Your mailboxes come with it.").font(.system(size: 16.5)).foregroundStyle(pal.muted).padding(.top, 8)
+                    Text(creating ? "One account for all your mailboxes. You need an invitation code." : "Sign in with your MailChat account. Your mailboxes come with it.").font(.system(size: 16.5)).foregroundStyle(pal.muted).padding(.top, 8)
                 }
                 .padding(.top, 50)
 
@@ -33,8 +37,16 @@ struct SignInView: View {
                             .focused($field, equals: .email).submitLabel(.next).onSubmit { field = .password }
                     }
                     box("Password", focused: field == .password) {
-                        SecureField("Your MailChat password", text: $password)
-                            .textContentType(.password).focused($field, equals: .password).submitLabel(.go).onSubmit(submit)
+                        SecureField(creating ? "10 characters or more" : "Your MailChat password", text: $password)
+                            .textContentType(creating ? .newPassword : .password).focused($field, equals: .password)
+                            .submitLabel(creating ? .next : .go).onSubmit { if creating { field = .invite } else { submit() } }
+                    }
+                    if creating {
+                        box("Invitation code", focused: field == .invite) {
+                            TextField("The code you were given", text: $invite)
+                                .textInputAutocapitalization(.never).autocorrectionDisabled()
+                                .focused($field, equals: .invite).submitLabel(.go).onSubmit(submit)
+                        }
                     }
                 }
 
@@ -42,12 +54,18 @@ struct SignInView: View {
                     Label(error, systemImage: "exclamationmark.circle.fill").font(.callout).foregroundStyle(pal.red)
                 }
 
-                PillButton(title: busy ? "Signing in…" : "Sign In", height: 52, action: submit)
-                    .disabled(busy || email.isEmpty || password.isEmpty)
-                    .opacity(email.isEmpty || password.isEmpty ? 0.4 : 1)
+                PillButton(title: busy ? (creating ? "Creating…" : "Signing in…") : (creating ? "Create Account" : "Sign In"), height: 52, action: submit)
+                    .disabled(busy || !ready)
+                    .opacity(ready ? 1 : 0.4)
 
-                Text("No account yet? Create one in MailChat on your Mac:\nSettings → Accounts → MailChat account.")
-                    .font(.system(size: 13)).foregroundStyle(pal.muted).multilineTextAlignment(.center).frame(maxWidth: .infinity)
+                Button {
+                    withAnimation(.snappy) { creating.toggle(); error = nil }
+                } label: {
+                    (Text(creating ? "Already have an account? " : "No account yet? ").foregroundStyle(pal.muted)
+                        + Text(creating ? "Sign In" : "Create One").fontWeight(.semibold).foregroundStyle(pal.ink))
+                        .font(.system(size: 15))
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                }
             }
             .padding(26)
         }
@@ -68,11 +86,19 @@ struct SignInView: View {
     }
 
     private func submit() {
-        guard !busy, !email.isEmpty, !password.isEmpty else { return }
+        guard !busy, ready else { return }
         busy = true
         error = nil
         Task {
-            do { try await session.signIn(email: email, password: password) } catch { self.error = error.localizedDescription }
+            do {
+                if creating {
+                    try await session.signUp(email: email, password: password, invite: invite)
+                } else {
+                    try await session.signIn(email: email, password: password)
+                }
+            } catch {
+                self.error = error.localizedDescription
+            }
             busy = false
         }
     }

@@ -16,7 +16,15 @@ final class Session {
 
     func signIn(email: String, password: String) async throws {
         let e = email.trimmingCharacters(in: .whitespaces).lowercased()
-        let t = try await API.signIn(email: e, password: password)
+        keep(e, try await API.signIn(email: e, password: password))
+    }
+
+    func signUp(email: String, password: String, invite: String) async throws {
+        let e = email.trimmingCharacters(in: .whitespaces).lowercased()
+        keep(e, try await API.signUp(email: e, password: password, invite: invite.trimmingCharacters(in: .whitespaces)))
+    }
+
+    private func keep(_ e: String, _ t: String) {
         Keychain.save(t, for: e)
         UserDefaults.standard.set(e, forKey: "email")
         self.email = e
