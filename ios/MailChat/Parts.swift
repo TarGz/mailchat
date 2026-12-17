@@ -72,7 +72,8 @@ extension String {
     /// The text with its web addresses and mail addresses as links you can touch. Plain-text
     /// mail writes a link as "label<https://…>": the label becomes the link, the <…> goes.
     var linked: AttributedString {
-        var plain = self
+        // "( https://… )" around an address: the brackets go, the address is shortened below.
+        var plain = self.replacingOccurrences(of: "\\(\\s*(https?://[^\\s)]+)\\s*\\)", with: "$1", options: .regularExpression)
         var labelled: [(String, URL)] = []
         if let re = try? NSRegularExpression(pattern: "([^\\s<>]+)<(https?://[^>\\s]+)>") {
             let ns = plain as NSString
