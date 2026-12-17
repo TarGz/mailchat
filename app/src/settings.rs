@@ -16,6 +16,19 @@ pub enum SettingsPage {
     Todo,
 }
 
+/// Settings → Accounts → MailChat account, while signed out: the sign-in form.
+#[derive(Default)]
+pub struct CloudForm {
+    pub email: String,
+    pub password: String,
+    /// Only to create an account.
+    pub invite: String,
+    /// The form creates an account (true) or signs in (false).
+    pub creating: bool,
+    pub busy: bool,
+    pub error: Option<String>,
+}
+
 /// The signature editor while it is open: which account, the style and fields being edited,
 /// and the signature as it was (put back by Cancel).
 pub struct SigSheet {
@@ -341,6 +354,7 @@ impl App {
                 SyncEvent::Failed { email, error, .. } => {
                     self.acct_status.insert(email, AcctStatus::Error(error));
                 }
+                SyncEvent::Cloud(ev) => self.cloud_event(ev, ctx, t),
             }
         }
         // Scheduled checks.
@@ -580,6 +594,308 @@ impl App {
         sync::start(acc, f.password.clone(), self.cfg.sync, true, Default::default(), Default::default(), Default::default(), Default::default(), self.sync_tx.clone(), ctx.clone());
     }
 
+    fn cloud_event(&mut self, ev: crate::cloud::CloudEvent, ctx: &egui::Context, t: f64) {
+        use crate::cloud::CloudEvent;
+        match ev {
+            CloudEvent::SignedIn { email, token } => {
+                self.cloud_form.busy = false;
+                if let Err(e) = crate::cloud::save_token(&email, &token) {
+                    self.cloud_form.error = Some(e);
+                    return;
+                }
+                self.cloud_form = CloudForm::default();
+                self.cloud_token = Some(token);
+                self.cfg.cloud_email = Some(email.clone());
+                if let Err(e) = self.save_cfg() {
+                    self.toast(t, format!("Not saved: {e}"), None);
+                }
+                self.toast(t, format!("Signed in to MailChat as {email}"), None);
+                // This Mac's mailboxes go to the account first; then the account's come back.
+                let all: Vec<usize> = (0..self.cfg.accounts.len()).collect();
+                self.cloud_push(&all, ctx);
+                if !self.cloud_pushing {
+                    crate::cloud::credentials(self.cloud_token.clone().unwrap_or_default(), self.sync_tx.clone(), ctx.clone());
+                }
+            }
+            CloudEvent::SignInFailed(e) => {
+                self.cloud_form.busy = false;
+                self.cloud_form.error = Some(e);
+            }
+            CloudEvent::Status(list) => {
+                self.cloud_status = list.into_iter().map(|(e, st, err, at)| (e.to_lowercase(), (st, err, at))).collect();
+            }
+            CloudEvent::Credentials(Ok(list)) => {
+                sync::set_cloud_mode(true);
+                let mut fresh = Vec::new();
+                for c in list {
+                    sync::remember_password(&c.email, &c.password);
+                    if self.cfg.accounts.iter().any(|a| a.email.eq_ignore_ascii_case(&c.email)) {
+                        continue;
+                    }
+                    if !self.real_mode() {
+                        // First real account on this Mac: the sample mail goes away.
+                        self.msgs.clear();
+                        self.accounts.clear();
+                        self.open = None;
+                        self.selected = None;
+                    }
+                    let acc = ImapAccount { email: c.email, name: String::new(), host: c.host, port: c.port, username: c.username, smtp_host: String::new(), smtp_port: 465, signature: String::new(), color: None, sig_fields: Default::default() };
+                    let i = self.cfg.accounts.len();
+                    self.accounts.push(account_from_cfg(i, &acc));
+                    self.cfg.accounts.push(acc);
+                    fresh.push(i);
+                }
+                if !fresh.is_empty() {
+                    if let Err(e) = self.save_cfg() {
+                        self.toast(t, format!("Not saved: {e}"), None);
+                    }
+                    self.toast(t, format!("{} mailbox(es) added from your MailChat account", fresh.len()), None);
+                }
+                let first = !self.cloud_creds_ready;
+                self.cloud_creds_ready = true;
+                if !first {
+                    // Signed in while running: sync what was waiting for a password.
+                    for ai in 0..self.cfg.accounts.len() {
+                        let waiting = matches!(self.acct_status.get(&self.cfg.accounts[ai].email), None | Some(AcctStatus::NeedsPassword | AcctStatus::Never));
+                        if waiting || fresh.contains(&ai) {
+                            self.sync_account(ai, ctx);
+                        }
+                    }
+                }
+            }
+            CloudEvent::Credentials(Err(e)) => {
+                // No answer from the server: this Mac's keychain, as before signing in.
+                sync::set_cloud_mode(false);
+                self.cloud_creds_ready = true;
+                self.toast(t, format!("Couldn't get your mailboxes from MailChat ({e}): using this Mac's keychain"), None);
+            }
+            CloudEvent::Expired => {
+                sync::set_cloud_mode(false);
+                self.cloud_creds_ready = true;
+                if let Some(email) = self.cfg.cloud_email.take() {
+                    crate::cloud::delete_token(&email);
+                }
+                self.cloud_token = None;
+                let _ = self.save_cfg();
+                self.toast(t, "Signed out of MailChat: sign in again", None);
+            }
+            CloudEvent::Pushed { saved, failed } => {
+                self.cloud_pushing = false;
+                for (email, e) in &failed {
+                    self.cloud_refused.insert(email.to_lowercase(), e.clone());
+                }
+                for email in &saved {
+                    self.cloud_refused.remove(&email.to_lowercase());
+                }
+                if let Some(token) = self.cloud_token.clone() {
+                    if !sync::cloud_mode() {
+                        // Just signed in: now take the account's mailboxes and passwords.
+                        crate::cloud::credentials(token.clone(), self.sync_tx.clone(), ctx.clone());
+                    }
+                    crate::cloud::status(token, self.sync_tx.clone(), ctx.clone());
+                }
+                eprintln!("[mailchat] MailChat server: {} mailbox(es) saved, {} failed", saved.len(), failed.len());
+                for (email, e) in &failed {
+                    eprintln!("[mailchat] MailChat server refused {email}: {e}");
+                }
+                if let Some((email, e)) = failed.first() {
+                    self.toast(t, format!("{email} not saved on the MailChat server: {e}"), None);
+                } else if !saved.is_empty() {
+                    self.toast(t, format!("Saved on the MailChat server: {}", saved.join(", ")), None);
+                }
+            }
+        }
+    }
+
+    /// Give the MailChat server these mailboxes (by place in the account list), with the
+    /// passwords from the keychain. Nothing when signed out.
+    pub(super) fn cloud_push(&mut self, which: &[usize], ctx: &egui::Context) {
+        let Some(token) = self.cloud_token.clone() else { return };
+        let boxes: Vec<(ImapAccount, String)> = which
+            .iter()
+            .filter_map(|&ai| self.cfg.accounts.get(ai))
+            .filter_map(|a| sync::load_password(&a.email).ok().map(|pw| (a.clone(), pw)))
+            .collect();
+        if !boxes.is_empty() {
+            self.cloud_pushing = true;
+            crate::cloud::push_mailboxes(token, boxes, self.sync_tx.clone(), ctx.clone());
+        }
+    }
+
+    /// This mailbox on the MailChat server, in a few words, and whether something is wrong.
+    /// None when signed out.
+    fn cloud_line(&self, email: &str) -> Option<(String, bool)> {
+        self.cloud_token.as_ref()?;
+        let key = email.to_lowercase();
+        Some(match (self.cloud_refused.get(&key), self.cloud_status.get(&key)) {
+            (Some(e), _) => (format!("MailChat server: not saved · {e}"), true),
+            (None, Some((st, err, at))) => match st.as_str() {
+                "ok" => (match at {
+                    Some(at) => format!("MailChat server: fetched {}", chrono::DateTime::from_timestamp(*at, 0).map(|d| d.with_timezone(&chrono::Local).format("%H:%M").to_string()).unwrap_or_default()),
+                    None => "MailChat server: first fetch on its way".to_string(),
+                }, false),
+                "auth_failed" => (format!("MailChat server: password refused · {}", err.clone().unwrap_or_default()), true),
+                _ => (format!("MailChat server: fetching fails · {}", err.clone().unwrap_or_default()), true),
+            },
+            (None, None) => ("MailChat server: not saved yet".to_string(), true),
+        })
+    }
+
+    fn cloud_card(&mut self, ui: &mut Ui, ctx: &egui::Context, t: f64) {
+        let pal = self.pal();
+        self.section(ui, "MailChat account");
+        let signed = self.cloud_token.is_some().then(|| self.cfg.cloud_email.clone().unwrap_or_default());
+        let (mut sign_out, mut go, mut create, mut push_all) = (false, false, false, false);
+        // Once per visit to the page: ask the server how the mailboxes stand.
+        if let Some(token) = self.cloud_token.clone() {
+            if !self.cloud_asked {
+                self.cloud_asked = true;
+                crate::cloud::status(token, self.sync_tx.clone(), ctx.clone());
+            }
+        }
+        card(pal, ui, |ui| {
+            if let Some(email) = &signed {
+                self.row(ui, Icon::Person, email, &format!("Signed in on {}", crate::cloud::SERVER.trim_start_matches("https://")), |ui| {
+                    if self.soft_button(ui, None, "Sign Out").clicked() {
+                        sign_out = true;
+                    }
+                });
+                ui.add_space(6.0);
+                let busy = self.cloud_pushing;
+                ui.horizontal(|ui| {
+                    ui.add_space(44.0);
+                    if busy {
+                        ui.spinner();
+                        ui.label(RichText::new("Sending your mailboxes…").size(13.0).color(pal.muted));
+                    } else if self.soft_button(ui, Some(Icon::Refresh), "Send My Mailboxes to the Server").clicked() {
+                        push_all = true;
+                    }
+                });
+                return;
+            }
+            let creating = self.cloud_form.creating;
+            // Sign in / Create account, as two halves of one control.
+            let seg_w = 300.0_f32.min(ui.available_width());
+            let (seg, _) = ui.allocate_exact_size(vec2(seg_w, 34.0), Sense::hover());
+            ui.painter().rect_filled(seg, 17.0, pal.hover);
+            for (i, label) in ["Sign in", "Create account"].into_iter().enumerate() {
+                let half = Rect::from_min_size(seg.min + vec2(seg_w / 2.0 * i as f32, 0.0), vec2(seg_w / 2.0, 34.0));
+                let on = creating == (i == 1);
+                let r = ui.interact(half, egui::Id::new(("cloud_seg", i)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                if on {
+                    let k = half.shrink(3.0);
+                    ui.painter().add(egui::epaint::Shadow { offset: vec2(0.0, 1.0), blur: 4.0, spread: 0.0, color: Color32::from_black_alpha(25) }.as_shape(k, 14.0));
+                    ui.painter().rect_filled(k, 14.0, pal.card);
+                }
+                ui.painter().text(half.center(), Align2::CENTER_CENTER, label, FontId::proportional(13.5), if on { pal.ink } else { pal.muted });
+                if r.clicked() && !on && !self.cloud_form.busy {
+                    self.cloud_form.creating = i == 1;
+                    self.cloud_form.error = None;
+                }
+            }
+            ui.add_space(14.0);
+            ui.label(RichText::new(if creating {
+                "Create your MailChat account. Your mailboxes are then kept on the MailChat server, for the iPhone app."
+            } else {
+                "Sign in to keep your mailboxes on the MailChat server, for the iPhone app."
+            }).size(13.0).color(pal.muted));
+            ui.add_space(14.0);
+            let w = 360.0_f32.min(ui.available_width());
+            let busy = self.cloud_form.busy;
+            let f = &mut self.cloud_form;
+            // A label above, the field in a soft box with a clear border when it has the focus.
+            let mut field = |ui: &mut Ui, label: &str, v: &mut String, hint: &str, secret: bool| -> Response {
+                ui.label(RichText::new(label).size(12.5).color(pal.muted));
+                ui.add_space(4.0);
+                let id = egui::Id::new(("cloud_field", label));
+                let focused = ui.memory(|m| m.has_focus(id));
+                let out = egui::Frame::none()
+                    .fill(pal.bg)
+                    .stroke(Stroke::new(if focused { 1.5 } else { 1.0 }, if focused { pal.link } else { pal.faint }))
+                    .rounding(10.0)
+                    .inner_margin(egui::Margin::symmetric(12.0, 9.0))
+                    .show(ui, |ui| {
+                        ui.add_enabled(
+                            !busy,
+                            egui::TextEdit::singleline(v).id(id).frame(false).password(secret).desired_width(w - 26.0).font(FontId::proportional(14.5)).hint_text(RichText::new(hint).color(pal.muted)),
+                        )
+                    })
+                    .inner;
+                ui.add_space(12.0);
+                out
+            };
+            field(ui, "Email", &mut f.email, "you@example.com", false);
+            let pw = field(ui, "Password", &mut f.password, if creating { "10 characters or more" } else { "Your MailChat password" }, true);
+            let mut last = pw.clone();
+            if creating {
+                last = field(ui, "Invitation code", &mut f.invite, "The code you were given", false);
+            }
+            if (pw.lost_focus() || last.lost_focus()) && ui.input(|i| i.key_pressed(Key::Enter)) {
+                if creating {
+                    create = true;
+                } else {
+                    go = true;
+                }
+            }
+            if let Some(e) = &f.error {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    let red = Color32::from_rgb(0xC8, 0x3A, 0x2E);
+                    let (r, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+                    ui.painter().circle_filled(r.center(), 7.0, red);
+                    ui.painter().text(r.center(), Align2::CENTER_CENTER, "!", FontId::proportional(11.0), Color32::WHITE);
+                    ui.add(egui::Label::new(RichText::new(e).size(13.0).color(red)).wrap());
+                });
+                ui.add_space(12.0);
+            }
+            // The one action, full width, dark.
+            let text = if busy { if creating { "Creating account…" } else { "Signing in…" } } else if creating { "Create Account" } else { "Sign In" };
+            let fill = if busy { pal.pill.linear_multiply(0.6) } else { pal.pill };
+            let r = shape_button(ui, vec2(w, 40.0), fill, pal.pill.linear_multiply(0.85), |p, r| {
+                p.text(r.center(), Align2::CENTER_CENTER, text, FontId::proportional(14.5), pal.pill_ink);
+                p.text(r.center() + vec2(0.5, 0.0), Align2::CENTER_CENTER, text, FontId::proportional(14.5), pal.pill_ink);
+            });
+            if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !busy {
+                if creating {
+                    create = true;
+                } else {
+                    go = true;
+                }
+            }
+        });
+        if push_all {
+            let all: Vec<usize> = (0..self.cfg.accounts.len()).collect();
+            self.cloud_push(&all, ctx);
+        }
+        if sign_out {
+            sync::set_cloud_mode(false);
+            self.cloud_status.clear();
+            self.cloud_refused.clear();
+            self.cloud_asked = false;
+            if let (Some(token), Some(email)) = (self.cloud_token.take(), self.cfg.cloud_email.take()) {
+                crate::cloud::sign_out(token);
+                crate::cloud::delete_token(&email);
+            }
+            if let Err(e) = self.save_cfg() {
+                self.toast(t, format!("Not saved: {e}"), None);
+            }
+            self.toast(t, "Signed out of MailChat", None);
+        }
+        if (go || create) && !self.cloud_form.busy {
+            let f = &mut self.cloud_form;
+            f.error = None;
+            if f.email.trim().is_empty() || f.password.is_empty() {
+                f.error = Some("Enter your email and password".into());
+            } else if create && f.invite.trim().is_empty() {
+                f.error = Some("Creating an account needs the invitation code".into());
+            } else {
+                f.busy = true;
+                let invite = create.then(|| f.invite.trim().to_string());
+                crate::cloud::sign_in(f.email.trim().to_string(), f.password.clone(), invite, self.sync_tx.clone(), ctx.clone());
+            }
+        }
+    }
+
     fn finish_add(&mut self, email: &str, ctx: &egui::Context, t: f64) {
         let Some(f) = self.add_form.take() else { return };
         if !f.email.eq_ignore_ascii_case(email) {
@@ -610,6 +926,7 @@ impl App {
             self.toast(t, format!("{} connected", f.email), None);
         }
         self.sync_account(i, ctx);
+        self.cloud_push(&[i], ctx);
     }
 
     fn remove_account(&mut self, ai: usize, t: f64) {
@@ -891,6 +1208,8 @@ impl App {
             card(pal, ui, |ui| {
                 ui.label(RichText::new("Sample mailboxes (Personal and Work) are shown. They go away when you add a real account.").size(13.5).color(pal.muted));
             });
+            // A new Mac: signing in to MailChat brings the mailboxes back.
+            self.cloud_card(ui, ctx, t);
             return;
         }
         let mut sync_one: Option<usize> = None;
@@ -931,6 +1250,16 @@ impl App {
                             AcctStatus::NeedsPassword => ("Password missing on this Mac · enter it below to sync".to_string(), Color32::from_rgb(0xC8, 0x3A, 0x2E)),
                         };
                         ui.label(RichText::new(txt).size(12.5).color(col));
+                        // Signed in to MailChat: how this mailbox stands on the MailChat server.
+                        if let Some((line, bad)) = self.cloud_line(&acc.email) {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                let c = if bad { Color32::from_rgb(0xC8, 0x3A, 0x2E) } else { pal.muted };
+                                let (r, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
+                                ui.painter().circle_filled(r.center(), 3.5, if bad { c } else { pal.green });
+                                ui.add(egui::Label::new(RichText::new(line).size(12.5).color(c)).wrap());
+                            });
+                        }
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if confirming {
@@ -1042,12 +1371,14 @@ impl App {
                 Ok(()) => {
                     self.acct_status.insert(email, AcctStatus::Never);
                     sync_one = Some(ai);
+                    self.cloud_push(&[ai], ctx);
                 }
                 Err(e) => {
                     self.acct_status.insert(email, AcctStatus::Error(e));
                 }
             }
         }
+        self.cloud_card(ui, ctx, t);
         if let Some(ai) = sync_one {
             self.sync_account(ai, ctx);
         }

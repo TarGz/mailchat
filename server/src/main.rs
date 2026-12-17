@@ -1,0 +1,306 @@
+// MailChat server. Listens on 127.0.0.1 only: Caddy, in front, answers on
+// https://mailchat.terraz.org and passes the requests here.
+//
+// Settings, from the environment:
+//   MAILCHAT_DATA    folder for the database and the key (default ./data)
+//   MAILCHAT_ADDR    where to listen (default 127.0.0.1:8787)
+//   MAILCHAT_INVITE  the code needed to create a MailChat account; unset: no one can sign up
+mod crypto;
+mod db;
+mod fetch;
+
+use axum::extract::{Path, Query, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::routing::{get, post, put};
+use axum::{Json, Router};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::sync::{Arc, Mutex};
+
+#[derive(Clone)]
+pub struct App {
+    pub db: Arc<Mutex<rusqlite::Connection>>,
+    pub key: Arc<crypto::Key>,
+    pub invite: Option<String>,
+}
+
+type Res = Result<Json<Value>, (StatusCode, Json<Value>)>;
+
+fn fail(code: StatusCode, msg: impl Into<String>) -> (StatusCode, Json<Value>) {
+    (code, Json(json!({ "error": msg.into() })))
+}
+
+fn internal(e: impl std::fmt::Display) -> (StatusCode, Json<Value>) {
+    fail(StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
+}
+
+/// The MailChat account behind the request's "Authorization: Bearer <token>".
+fn user_of(app: &App, h: &HeaderMap) -> Result<i64, (StatusCode, Json<Value>)> {
+    let token = h.get("authorization").and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer ")).unwrap_or("");
+    let db = app.db.lock().unwrap();
+    db.query_row("SELECT user_id FROM tokens WHERE hash = ?1", [crypto::token_hash(token)], |r| r.get(0))
+        .map_err(|_| fail(StatusCode::UNAUTHORIZED, "Sign in again"))
+}
+
+fn sign_in(app: &App, user: i64) -> Res {
+    let (token, hash) = crypto::new_token();
+    let db = app.db.lock().unwrap();
+    db.execute("INSERT INTO tokens (hash, user_id, created) VALUES (?1, ?2, ?3)", rusqlite::params![hash, user, db::now()]).map_err(internal)?;
+    Ok(Json(json!({ "token": token })))
+}
+
+#[derive(Deserialize)]
+struct SignUp {
+    email: String,
+    password: String,
+    invite: Option<String>,
+}
+
+async fn signup(State(app): State<App>, Json(b): Json<SignUp>) -> Res {
+    match (&app.invite, &b.invite) {
+        (Some(code), Some(given)) if code == given => {}
+        _ => return Err(fail(StatusCode::FORBIDDEN, "Wrong invitation code")),
+    }
+    let email = b.email.trim().to_lowercase();
+    if !email.contains('@') || b.password.chars().count() < 10 {
+        return Err(fail(StatusCode::BAD_REQUEST, "An email, and a password of 10 characters or more"));
+    }
+    let hash = crypto::hash_password(&b.password);
+    let user = {
+        let db = app.db.lock().unwrap();
+        db.execute("INSERT INTO users (email, pw_hash, created) VALUES (?1, ?2, ?3)", rusqlite::params![email, hash, db::now()])
+            .map_err(|_| fail(StatusCode::CONFLICT, "This email already has an account"))?;
+        db.last_insert_rowid()
+    };
+    sign_in(&app, user)
+}
+
+#[derive(Deserialize)]
+struct Login {
+    email: String,
+    password: String,
+}
+
+async fn login(State(app): State<App>, Json(b): Json<Login>) -> Res {
+    let found: Option<(i64, String)> = {
+        let db = app.db.lock().unwrap();
+        db.query_row("SELECT id, pw_hash FROM users WHERE email = ?1", [b.email.trim().to_lowercase()], |r| Ok((r.get(0)?, r.get(1)?))).ok()
+    };
+    match found {
+        Some((id, hash)) if crypto::check_password(&b.password, &hash) => sign_in(&app, id),
+        _ => Err(fail(StatusCode::UNAUTHORIZED, "Wrong email or password")),
+    }
+}
+
+async fn logout(State(app): State<App>, h: HeaderMap) -> Res {
+    let token = h.get("authorization").and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer ")).unwrap_or("");
+    let db = app.db.lock().unwrap();
+    db.execute("DELETE FROM tokens WHERE hash = ?1", [crypto::token_hash(token)]).map_err(internal)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn mailboxes(State(app): State<App>, h: HeaderMap) -> Res {
+    let user = user_of(&app, &h)?;
+    let db = app.db.lock().unwrap();
+    let mut q = db.prepare("SELECT id, email, host, status, last_error, last_sync FROM mailboxes WHERE user_id = ?1 ORDER BY id").map_err(internal)?;
+    let rows = q
+        .query_map([user], |r| {
+            Ok(json!({
+                "id": r.get::<_, i64>(0)?, "email": r.get::<_, String>(1)?, "host": r.get::<_, String>(2)?,
+                "status": r.get::<_, String>(3)?, "last_error": r.get::<_, Option<String>>(4)?, "last_sync": r.get::<_, Option<i64>>(5)?,
+            }))
+        })
+        .map_err(internal)?;
+    Ok(Json(json!({ "mailboxes": rows.filter_map(Result::ok).collect::<Vec<_>>() })))
+}
+
+/// Every mailbox of the account with its password, for an app that signs in: the MailChat
+/// password is then the only one the person keeps.
+async fn credentials(State(app): State<App>, h: HeaderMap) -> Res {
+    let user = user_of(&app, &h)?;
+    let db = app.db.lock().unwrap();
+    let mut q = db.prepare("SELECT email, host, port, username, pw_sealed FROM mailboxes WHERE user_id = ?1 ORDER BY id").map_err(internal)?;
+    let k = &app.key;
+    let rows = q
+        .query_map([user], |r| {
+            Ok(json!({
+                "email": r.get::<_, String>(0)?, "host": r.get::<_, String>(1)?, "port": r.get::<_, i64>(2)?,
+                "username": r.get::<_, String>(3)?, "password": k.open_str(&r.get::<_, Vec<u8>>(4)?),
+            }))
+        })
+        .map_err(internal)?;
+    Ok(Json(json!({ "mailboxes": rows.filter_map(Result::ok).collect::<Vec<_>>() })))
+}
+
+#[derive(Deserialize)]
+struct AddMailbox {
+    email: String,
+    password: String,
+    host: Option<String>,
+    port: Option<u16>,
+    username: Option<String>,
+}
+
+/// Try the password on the mail server before keeping it.
+async fn try_login(imap: fetch::Imap, password: String) -> Result<fetch::Imap, (StatusCode, Json<Value>)> {
+    tokio::task::spawn_blocking(move || fetch::connect(&imap, &password).map(|mut s| {
+        let _ = s.logout();
+        imap
+    }))
+    .await
+    .map_err(internal)?
+    .map_err(|e| fail(StatusCode::BAD_REQUEST, e))
+}
+
+fn sync_soon(app: &App, id: i64) {
+    let app = app.clone();
+    std::thread::spawn(move || fetch::sync_mailbox(&app, id));
+}
+
+async fn add_mailbox(State(app): State<App>, h: HeaderMap, Json(b): Json<AddMailbox>) -> Res {
+    let user = user_of(&app, &h)?;
+    let email = b.email.trim().to_lowercase();
+    let host = match b.host.filter(|s| !s.trim().is_empty()) {
+        Some(h) => h.trim().to_string(),
+        None => fetch::guess_server(&email).map(str::to_string).ok_or_else(|| fail(StatusCode::BAD_REQUEST, "Give the IMAP server (host) for this address"))?,
+    };
+    let imap = fetch::Imap { host, port: b.port.unwrap_or(993), username: b.username.filter(|s| !s.trim().is_empty()).unwrap_or_else(|| email.clone()) };
+    let imap = try_login(imap, b.password.clone()).await?;
+    let sealed = app.key.seal(b.password.as_bytes());
+    let id = {
+        let db = app.db.lock().unwrap();
+        db.execute(
+            "INSERT INTO mailboxes (user_id, email, host, port, username, pw_sealed) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            rusqlite::params![user, email, imap.host, imap.port, imap.username, sealed],
+        )
+        .map_err(|_| fail(StatusCode::CONFLICT, "This mailbox is already added"))?;
+        db.last_insert_rowid()
+    };
+    sync_soon(&app, id);
+    Ok(Json(json!({ "id": id })))
+}
+
+#[derive(Deserialize)]
+struct NewPassword {
+    password: String,
+}
+
+/// A mailbox's password changed: test the new one, keep it, and fetch again at once.
+async fn change_password(State(app): State<App>, h: HeaderMap, Path(id): Path<i64>, Json(b): Json<NewPassword>) -> Res {
+    let user = user_of(&app, &h)?;
+    let imap = {
+        let db = app.db.lock().unwrap();
+        db.query_row("SELECT host, port, username FROM mailboxes WHERE id = ?1 AND user_id = ?2", rusqlite::params![id, user], |r| {
+            Ok(fetch::Imap { host: r.get(0)?, port: r.get::<_, i64>(1)? as u16, username: r.get(2)? })
+        })
+        .map_err(|_| fail(StatusCode::NOT_FOUND, "No such mailbox"))?
+    };
+    try_login(imap, b.password.clone()).await?;
+    let sealed = app.key.seal(b.password.as_bytes());
+    {
+        let db = app.db.lock().unwrap();
+        db.execute("UPDATE mailboxes SET pw_sealed = ?2, status = 'ok', last_error = NULL WHERE id = ?1", rusqlite::params![id, sealed]).map_err(internal)?;
+    }
+    sync_soon(&app, id);
+    Ok(Json(json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+struct ListQuery {
+    mailbox: Option<i64>,
+    before: Option<i64>,
+    limit: Option<i64>,
+}
+
+/// The newest mail first, from all the account's mailboxes or one; `before` (a date) pages back.
+async fn messages(State(app): State<App>, h: HeaderMap, Query(q): Query<ListQuery>) -> Res {
+    let user = user_of(&app, &h)?;
+    let db = app.db.lock().unwrap();
+    let mut st = db
+        .prepare(
+            "SELECT m.id, m.mailbox_id, b.email, m.from_name, m.from_addr, m.subject, m.date, m.preview, m.unread
+             FROM messages m JOIN mailboxes b ON b.id = m.mailbox_id
+             WHERE b.user_id = ?1 AND (?2 IS NULL OR m.mailbox_id = ?2) AND (?3 IS NULL OR m.date < ?3)
+             ORDER BY m.date DESC LIMIT ?4",
+        )
+        .map_err(internal)?;
+    let k = &app.key;
+    let rows = st
+        .query_map(rusqlite::params![user, q.mailbox, q.before, q.limit.unwrap_or(50).clamp(1, 200)], |r| {
+            Ok(json!({
+                "id": r.get::<_, i64>(0)?, "mailbox_id": r.get::<_, i64>(1)?, "mailbox": r.get::<_, String>(2)?,
+                "from_name": k.open_str(&r.get::<_, Vec<u8>>(3)?), "from_addr": k.open_str(&r.get::<_, Vec<u8>>(4)?),
+                "subject": k.open_str(&r.get::<_, Vec<u8>>(5)?),
+                "date": r.get::<_, i64>(6)?, "preview": k.open_str(&r.get::<_, Vec<u8>>(7)?), "unread": r.get::<_, bool>(8)?,
+            }))
+        })
+        .map_err(internal)?;
+    Ok(Json(json!({ "messages": rows.filter_map(Result::ok).collect::<Vec<_>>() })))
+}
+
+/// One message, whole: who it went to, its text and its HTML.
+async fn message(State(app): State<App>, h: HeaderMap, Path(id): Path<i64>) -> Res {
+    let user = user_of(&app, &h)?;
+    let sealed: Vec<u8> = {
+        let db = app.db.lock().unwrap();
+        db.query_row(
+            "SELECT m.raw_sealed FROM messages m JOIN mailboxes b ON b.id = m.mailbox_id WHERE m.id = ?1 AND b.user_id = ?2",
+            rusqlite::params![id, user],
+            |r| r.get(0),
+        )
+        .map_err(|_| fail(StatusCode::NOT_FOUND, "No such message"))?
+    };
+    let raw = app.key.open(&sealed).map_err(internal)?;
+    let msg = mail_parser::MessageParser::default().parse(&raw).ok_or_else(|| internal("unreadable message"))?;
+    let list = |a: Option<&mail_parser::Address>| -> Vec<String> { a.map(|a| a.iter().filter_map(|x| x.address().map(str::to_string)).collect()).unwrap_or_default() };
+    let from = msg.from().and_then(|a| a.first());
+    Ok(Json(json!({
+        "id": id,
+        "from_name": from.and_then(|x| x.name()).unwrap_or(""),
+        "from_addr": from.and_then(|x| x.address()).unwrap_or(""),
+        "to": list(msg.to()),
+        "cc": list(msg.cc()),
+        "subject": msg.subject().unwrap_or("(no subject)"),
+        "date": msg.date().map(|d| d.to_timestamp()),
+        "text": msg.body_text(0).map(|t| t.to_string()),
+        "html": msg.body_html(0).map(|t| t.to_string()),
+    })))
+}
+
+#[tokio::main]
+async fn main() {
+    let dir = std::path::PathBuf::from(std::env::var("MAILCHAT_DATA").unwrap_or_else(|_| "data".into()));
+    std::fs::create_dir_all(&dir).expect("can't create the data folder");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+    }
+    let key = crypto::load_key(&dir).unwrap_or_else(|e| panic!("{e}"));
+    let conn = db::open(&dir).unwrap_or_else(|e| panic!("database: {e}"));
+    let invite = std::env::var("MAILCHAT_INVITE").ok().filter(|s| !s.is_empty());
+    if invite.is_none() {
+        println!("MAILCHAT_INVITE is not set: no one can create an account");
+    }
+    let app = App { db: Arc::new(Mutex::new(conn)), key: Arc::new(key), invite };
+
+    let poller = app.clone();
+    std::thread::spawn(move || fetch::poll_forever(poller, std::time::Duration::from_secs(180)));
+
+    let routes = Router::new()
+        .route("/api/health", get(|| async { Json(json!({ "ok": true })) }))
+        .route("/api/signup", post(signup))
+        .route("/api/login", post(login))
+        .route("/api/logout", post(logout))
+        .route("/api/mailboxes", get(mailboxes).post(add_mailbox))
+        .route("/api/mailboxes/:id/password", put(change_password))
+        .route("/api/credentials", get(credentials))
+        .route("/api/messages", get(messages))
+        .route("/api/messages/:id", get(message))
+        .with_state(app);
+
+    let addr = std::env::var("MAILCHAT_ADDR").unwrap_or_else(|_| "127.0.0.1:8787".into());
+    let listener = tokio::net::TcpListener::bind(&addr).await.unwrap_or_else(|e| panic!("can't listen on {addr}: {e}"));
+    println!("MailChat server on http://{addr} (data in {})", dir.display());
+    axum::serve(listener, routes).await.unwrap();
+}

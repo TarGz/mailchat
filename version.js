@@ -1,8 +1,18 @@
 // MailChat version. Must match `version` in app/Cargo.toml, which the binary reads.
 // Every commit bumps both together and adds an entry at the top of CHANGELOG.
-const VERSION = "0.19.0";
+const VERSION = "0.20.0";
 
 const CHANGELOG = [
+  {
+    version: "0.20.0",
+    date: "2026-12-17",
+    changes: [
+      "New: server/, the MailChat server (mailchat.terraz.org): accounts with an invitation code, mailboxes kept with their password encrypted, Inbox fetched every 3 minutes, IMAP connections with time limits and IPv4 first",
+      "Settings → Accounts → MailChat account: create an account or sign in; this Mac's mailboxes are sent to the server",
+      "Signed in, the MailChat password is the only one: mailbox passwords come from the account and stay in memory, and a new Mac gets its mailboxes on sign-in",
+      "Each mail account card shows how it stands on the MailChat server; Send My Mailboxes to the Server sends them again",
+    ],
+  },
   {
     version: "0.19.0",
     date: "2026-12-17",

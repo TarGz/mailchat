@@ -1,0 +1,197 @@
+// Fetching mail: each mailbox's Inbox, over IMAP, every few minutes and right after its
+// password changes. Same calls as the Mac app (app/src/sync.rs).
+use crate::App;
+use std::collections::HashSet;
+
+/// How many of the newest Inbox messages are kept per mailbox.
+const KEEP: usize = 300;
+
+pub struct Imap {
+    pub host: String,
+    pub port: u16,
+    pub username: String,
+}
+
+type Session = imap::Session<native_tls::TlsStream<std::net::TcpStream>>;
+
+/// Connect with a time limit: each address gets 10 s, IPv4 first (from this server, IPv6 to
+/// some mail hosts hangs), and a server that stops answering is dropped after 60 s.
+pub fn connect(a: &Imap, password: &str) -> Result<Session, String> {
+    use std::net::ToSocketAddrs;
+    use std::time::Duration;
+    let fail = |e: String| format!("Couldn't reach {}:{} — {e}", a.host, a.port);
+    let mut addrs: Vec<std::net::SocketAddr> = (a.host.as_str(), a.port).to_socket_addrs().map_err(|e| fail(e.to_string()))?.collect();
+    addrs.sort_by_key(|x| x.is_ipv6());
+    let mut last = "no address".to_string();
+    let mut tcp = None;
+    for addr in addrs {
+        match std::net::TcpStream::connect_timeout(&addr, Duration::from_secs(10)) {
+            Ok(t) => {
+                tcp = Some(t);
+                break;
+            }
+            Err(e) => last = format!("{addr}: {e}"),
+        }
+    }
+    let tcp = tcp.ok_or_else(|| fail(last))?;
+    let _ = tcp.set_read_timeout(Some(Duration::from_secs(60)));
+    let _ = tcp.set_write_timeout(Some(Duration::from_secs(60)));
+    let tls = native_tls::TlsConnector::builder().build().map_err(|e| e.to_string())?;
+    let stream = tls.connect(a.host.as_str(), tcp).map_err(|e| fail(e.to_string()))?;
+    let mut client = imap::Client::new(stream);
+    client.read_greeting().map_err(|e| fail(e.to_string()))?;
+    client.login(&a.username, password).map_err(|e| format!("Sign-in refused: {}", e.0))
+}
+
+/// The IMAP server of well-known providers (TLS, port 993).
+pub fn guess_server(email: &str) -> Option<&'static str> {
+    let domain = email.rsplit('@').next()?.to_lowercase();
+    Some(match domain.as_str() {
+        "gmail.com" | "googlemail.com" => "imap.gmail.com",
+        "outlook.com" | "hotmail.com" | "live.com" | "msn.com" => "outlook.office365.com",
+        "icloud.com" | "me.com" | "mac.com" => "imap.mail.me.com",
+        "yahoo.com" | "yahoo.fr" => "imap.mail.yahoo.com",
+        "fastmail.com" | "fastmail.fm" => "imap.fastmail.com",
+        "ik.me" | "etik.com" | "ikmail.com" | "targz.fr" => "mail.infomaniak.com",
+        _ => return None,
+    })
+}
+
+struct New {
+    uid: u32,
+    from_name: String,
+    from_addr: String,
+    subject: String,
+    date: i64,
+    preview: String,
+    unread: bool,
+    raw: Vec<u8>,
+}
+
+fn parse(f: &imap::types::Fetch) -> Option<New> {
+    let uid = f.uid?;
+    let raw = f.body().unwrap_or_default();
+    let msg = mail_parser::MessageParser::default().parse(raw)?;
+    let (from_name, from_addr) = msg
+        .from()
+        .and_then(|a| a.first())
+        .map(|x| {
+            let addr = x.address().unwrap_or("").to_lowercase();
+            let name = x.name().map(|n| n.to_string()).unwrap_or_else(|| addr.split('@').next().unwrap_or("").to_string());
+            (name, addr)
+        })
+        .unwrap_or_else(|| ("(unknown sender)".into(), String::new()));
+    let date = f.internal_date().map(|d| d.timestamp()).or_else(|| msg.date().map(|d| d.to_timestamp())).unwrap_or_else(crate::db::now);
+    let text = msg.body_text(0).map(|t| t.to_string()).unwrap_or_default();
+    let preview: String = text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(160).collect();
+    Some(New {
+        uid,
+        from_name,
+        from_addr,
+        subject: msg.subject().unwrap_or("(no subject)").to_string(),
+        date,
+        preview,
+        unread: !f.flags().iter().any(|x| matches!(x, imap::types::Flag::Seen)),
+        raw: raw.to_vec(),
+    })
+}
+
+/// Fetch one mailbox now. A refused password marks it 'auth_failed': it waits for a new one.
+pub fn sync_mailbox(app: &App, id: i64) {
+    let row = {
+        let db = app.db.lock().unwrap();
+        db.query_row("SELECT host, port, username, pw_sealed FROM mailboxes WHERE id = ?1", [id], |r| {
+            Ok((Imap { host: r.get(0)?, port: r.get::<_, i64>(1)? as u16, username: r.get(2)? }, r.get::<_, Vec<u8>>(3)?))
+        })
+    };
+    let Ok((imap, sealed)) = row else { return };
+    let result = app.key.open(&sealed).and_then(|pw| fetch_inbox(app, id, &imap, &String::from_utf8_lossy(&pw)));
+    let db = app.db.lock().unwrap();
+    let _ = match result {
+        Ok(n) => {
+            if n > 0 {
+                println!("[mailbox {id}] {n} new");
+            }
+            db.execute("UPDATE mailboxes SET status = 'ok', last_error = NULL, last_sync = ?2 WHERE id = ?1", rusqlite::params![id, crate::db::now()])
+        }
+        Err(e) => {
+            println!("[mailbox {id}] {e}");
+            let status = if e.starts_with("Sign-in refused") { "auth_failed" } else { "error" };
+            db.execute("UPDATE mailboxes SET status = ?2, last_error = ?3 WHERE id = ?1", rusqlite::params![id, status, e])
+        }
+    };
+}
+
+fn fetch_inbox(app: &App, id: i64, imap: &Imap, password: &str) -> Result<usize, String> {
+    let mut s = connect(imap, password)?;
+    s.select("INBOX").map_err(|e| format!("Can't open the Inbox: {e}"))?;
+    let mut uids: Vec<u32> = s.uid_search("ALL").map_err(|e| format!("Search failed: {e}"))?.into_iter().collect();
+    uids.sort_unstable();
+    if uids.len() > KEEP {
+        uids = uids[uids.len() - KEEP..].to_vec();
+    }
+    let window: HashSet<u32> = uids.iter().copied().collect();
+    let known: HashSet<u32> = {
+        let db = app.db.lock().unwrap();
+        let mut q = db.prepare("SELECT uid FROM messages WHERE mailbox_id = ?1").map_err(|e| e.to_string())?;
+        let rows = q.query_map([id], |r| r.get::<_, i64>(0)).map_err(|e| e.to_string())?;
+        rows.filter_map(Result::ok).map(|u| u as u32).collect()
+    };
+    let (have, missing): (Vec<u32>, Vec<u32>) = uids.into_iter().partition(|u| known.contains(u));
+    let mut added = 0;
+    for chunk in missing.chunks(50) {
+        let set = chunk.iter().map(|u| u.to_string()).collect::<Vec<_>>().join(",");
+        let fetches = s.uid_fetch(set, "(UID FLAGS INTERNALDATE BODY.PEEK[])").map_err(|e| format!("Download failed: {e}"))?;
+        let news: Vec<New> = fetches.iter().filter_map(parse).collect();
+        let db = app.db.lock().unwrap();
+        for m in news {
+            let k = &app.key;
+            let sealed = k.seal(&m.raw);
+            let (from_name, from_addr, subject, preview) = (k.seal_str(&m.from_name), k.seal_str(&m.from_addr), k.seal_str(&m.subject), k.seal_str(&m.preview));
+            added += db
+                .execute(
+                    "INSERT OR IGNORE INTO messages (mailbox_id, uid, from_name, from_addr, subject, date, preview, unread, raw_sealed)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                    rusqlite::params![id, m.uid, from_name, from_addr, subject, m.date, preview, m.unread, sealed],
+                )
+                .unwrap_or(0);
+        }
+    }
+    // Read state of the mail already here, as it is on the server now.
+    for chunk in have.chunks(200) {
+        let set = chunk.iter().map(|u| u.to_string()).collect::<Vec<_>>().join(",");
+        let fetches = s.uid_fetch(set, "(UID FLAGS)").map_err(|e| format!("Reading flags failed: {e}"))?;
+        let db = app.db.lock().unwrap();
+        for f in fetches.iter() {
+            if let Some(uid) = f.uid {
+                let unread = !f.flags().iter().any(|x| matches!(x, imap::types::Flag::Seen));
+                let _ = db.execute("UPDATE messages SET unread = ?3 WHERE mailbox_id = ?1 AND uid = ?2", rusqlite::params![id, uid, unread]);
+            }
+        }
+    }
+    // Mail no longer in the Inbox (archived, deleted elsewhere) goes.
+    {
+        let db = app.db.lock().unwrap();
+        for uid in known.difference(&window) {
+            let _ = db.execute("DELETE FROM messages WHERE mailbox_id = ?1 AND uid = ?2", rusqlite::params![id, uid]);
+        }
+    }
+    let _ = s.logout();
+    Ok(added)
+}
+
+/// Every few minutes, every mailbox whose password works.
+pub fn poll_forever(app: App, every: std::time::Duration) {
+    loop {
+        let ids: Vec<i64> = {
+            let db = app.db.lock().unwrap();
+            let mut q = db.prepare("SELECT id FROM mailboxes WHERE status != 'auth_failed'").unwrap();
+            let rows = q.query_map([], |r| r.get(0)).unwrap();
+            rows.filter_map(Result::ok).collect()
+        };
+        for id in ids {
+            sync_mailbox(&app, id);
+        }
+        std::thread::sleep(every);
+    }
+}

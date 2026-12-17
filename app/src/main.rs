@@ -2,6 +2,7 @@
 // Rules follow MECHANICS.md; the look follows the person's screenshots of the original.
 mod icons;
 mod cache;
+mod cloud;
 mod finder;
 mod invite;
 mod notify;
@@ -279,6 +280,19 @@ struct App {
     sync_started: bool,
     settings_page: SettingsPage,
     add_form: Option<AddForm>,
+    /// Settings → Accounts → MailChat account: the sign-in token (from the keychain), and the
+    /// sign-in form while signed out.
+    cloud_token: Option<String>,
+    cloud_form: settings::CloudForm,
+    /// What the server says of each mailbox (by address): state, last error, last fetch.
+    cloud_status: HashMap<String, (String, Option<String>, Option<i64>)>,
+    /// Mailboxes the server refused when sent, with its reason.
+    cloud_refused: HashMap<String, String>,
+    cloud_pushing: bool,
+    cloud_asked: bool,
+    /// Signed in: the mailbox passwords came from the account (or couldn't), so syncing can start.
+    cloud_creds_ready: bool,
+    cloud_creds_asked: bool,
     confirm_remove: Option<String>,
     preview_settings: bool,
     original_view: bool,
@@ -423,12 +437,16 @@ impl App {
             }
             eprintln!("[mailchat] {} messages read from the local cache", msgs.len());
         }
+        // Signed in to MailChat: the mailbox passwords come from the account, not the keychain.
+        let cloud_token = if shot_path.is_none() { cfg.cloud_email.as_deref().and_then(cloud::load_token) } else { None };
+        sync::set_cloud_mode(cloud_token.is_some());
         // Once per Mac, and only when there is something to read: take ownership of the
         // keychain entries so macOS stops asking for the login password at every launch.
         if !cfg.accounts.is_empty() && shot_path.is_none() {
             let emails: Vec<String> = cfg.accounts.iter().map(|a| a.email.clone()).collect();
             sync::reclaim_passwords(&emails);
         }
+        let cloud_creds_ready = cloud_token.is_none();
         let (sync_tx, sync_rx) = channel();
         let (menu_tx, menu_rx) = channel();
         let (search_tx, search_rx) = channel();
@@ -486,6 +504,14 @@ impl App {
             sync_started: false,
             settings_page: SettingsPage::Accounts,
             add_form: None,
+            cloud_token,
+            cloud_form: Default::default(),
+            cloud_status: HashMap::new(),
+            cloud_refused: HashMap::new(),
+            cloud_pushing: false,
+            cloud_asked: false,
+            cloud_creds_ready,
+            cloud_creds_asked: false,
             confirm_remove: None,
             preview_settings: std::env::args().any(|a| a == "--settings-preview"),
             original_view: false,
@@ -1243,7 +1269,13 @@ impl App {
                 update::UpdateEvent::InstallFailed(e) => UpdateState::InstallFailed(e),
             };
         }
-        if !self.sync_started && self.real_mode() {
+        if !self.cloud_creds_ready && !self.cloud_creds_asked {
+            if let Some(token) = self.cloud_token.clone() {
+                self.cloud_creds_asked = true;
+                cloud::credentials(token, self.sync_tx.clone(), ctx.clone());
+            }
+        }
+        if !self.sync_started && self.cloud_creds_ready && self.real_mode() {
             self.sync_started = true;
             self.sync_all(ctx, t);
         }

@@ -148,6 +148,9 @@ pub struct Config {
     /// The mail row look in dark mode: colours read weaker on a dark background.
     #[serde(default = "RowLook::dark_default")]
     pub rows_dark: RowLook,
+    /// The MailChat account this Mac is signed in to (Settings → Accounts); None: signed out.
+    #[serde(default)]
+    pub cloud_email: Option<String>,
 }
 
 /// How a mail row shows its account and its corners (Settings → Appearance → Mail rows).
@@ -274,7 +277,31 @@ pub fn save_config(c: &Config) -> Result<(), String> {
     Ok(())
 }
 
+/// Signed in to MailChat: mailbox passwords come from the MailChat account and stay in
+/// memory; this Mac's keychain is not read or written for them.
+static CLOUD_MODE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static MEM_PASSWORDS: std::sync::Mutex<Option<std::collections::HashMap<String, String>>> = std::sync::Mutex::new(None);
+
+pub fn set_cloud_mode(on: bool) {
+    CLOUD_MODE.store(on, std::sync::atomic::Ordering::SeqCst);
+    if !on {
+        *MEM_PASSWORDS.lock().unwrap() = None;
+    }
+}
+
+pub fn cloud_mode() -> bool {
+    CLOUD_MODE.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+pub fn remember_password(email: &str, password: &str) {
+    MEM_PASSWORDS.lock().unwrap().get_or_insert_with(Default::default).insert(email.to_lowercase(), password.to_string());
+}
+
 pub fn save_password(email: &str, password: &str) -> Result<(), String> {
+    if cloud_mode() {
+        remember_password(email, password);
+        return Ok(());
+    }
     keyring::Entry::new(KEYCHAIN_SERVICE, email)
         .and_then(|e| e.set_password(password))
         .map_err(|e| format!("Couldn't save the password in the keychain: {e}"))
@@ -287,6 +314,12 @@ pub enum PwError {
 }
 
 pub fn load_password(email: &str) -> Result<String, PwError> {
+    if let Some(pw) = MEM_PASSWORDS.lock().unwrap().as_ref().and_then(|m| m.get(&email.to_lowercase()).cloned()) {
+        return Ok(pw);
+    }
+    if cloud_mode() {
+        return Err(PwError::Missing);
+    }
     match keyring::Entry::new(KEYCHAIN_SERVICE, email).and_then(|e| e.get_password()) {
         Ok(p) => Ok(p),
         Err(keyring::Error::NoEntry) => Err(PwError::Missing),
@@ -306,6 +339,9 @@ pub fn load_password(email: &str) -> Result<String, PwError> {
 /// stops. Done once per Mac, guarded by a marker file, and only after the password has been
 /// read successfully: the value is in hand before anything is deleted.
 pub fn reclaim_passwords(emails: &[String]) {
+    if cloud_mode() {
+        return;
+    }
     let Some(marker) = dirs::cache_dir().map(|d| d.join("MailChat").join("keychain-reclaimed")) else { return };
     if marker.exists() {
         return;
@@ -458,6 +494,8 @@ pub enum SyncEvent {
     DraftSaved { id: usize, result: Result<(String, Option<u32>), String> },
     /// One message downloaded again in full, for the message with this id here.
     Source { id: usize, result: Result<Fetched, String> },
+    /// The MailChat account: signed in, or mailboxes given to the server.
+    Cloud(crate::cloud::CloudEvent),
 }
 
 fn connect(a: &ImapAccount, password: &str) -> Result<imap::Session<native_tls::TlsStream<std::net::TcpStream>>, String> {
