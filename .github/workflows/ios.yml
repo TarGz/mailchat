@@ -10,7 +10,7 @@ on:
 
 jobs:
   build:
-    runs-on: macos-15
+    runs-on: macos-26
     env:
       ASC_KEY_ID: P47YYFBLK2
       ASC_ISSUER_ID: 00e76b1a-1dc9-409c-be47-f52be062e623
