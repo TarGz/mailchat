@@ -12,6 +12,9 @@ This file tracks feature requests in the repo. Keep it up to date so any agent w
 
 ## Open
 
+### iPhone : toucher une notification ouvre le mail
+Pas seulement l'app. Le serveur envoie déjà l'id du mail dans la notification (`message`).
+
 ### iPhone et Mac : login via Bitwarden et Face ID / Touch ID
 iPhone : Associated Domain + AASA (Team ID). Mac (egui, pas d'AutoFill) : Touch ID sur le mot de passe MailChat.
 

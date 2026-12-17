@@ -369,8 +369,31 @@ async fn message(State(app): State<App>, h: HeaderMap, Path(id): Path<i64>) -> R
         "subject": msg.subject().unwrap_or("(no subject)"),
         "date": msg.date().map(|d| d.to_timestamp()),
         "text": msg.body_text(0).map(|t| t.to_string()),
-        "html": msg.body_html(0).map(|t| t.to_string()),
+        "html": msg.body_html(0).map(|t| inline_images(&msg, &t)),
     })))
+}
+
+/// Images pasted in the mail are named in its HTML as cid:…, a part of the same mail. The
+/// iPhone gets the HTML alone, so each one goes in it as a data: address.
+fn inline_images(msg: &mail_parser::Message, html: &str) -> String {
+    use base64::Engine;
+    use mail_parser::MimeHeaders;
+    if !html.contains("cid:") {
+        return html.to_string();
+    }
+    let mut out = html.to_string();
+    for part in &msg.parts {
+        let Some(id) = part.content_id() else { continue };
+        let id = id.trim().trim_start_matches('<').trim_end_matches('>');
+        let cid = format!("cid:{id}");
+        if id.is_empty() || !out.contains(&cid) {
+            continue;
+        }
+        let mime = part.content_type().map(|c| format!("{}/{}", c.c_type, c.subtype().unwrap_or("octet-stream"))).unwrap_or_else(|| "application/octet-stream".into());
+        let data = base64::engine::general_purpose::STANDARD.encode(part.contents());
+        out = out.replace(&cid, &format!("data:{mime};base64,{data}"));
+    }
+    out
 }
 
 #[tokio::main]
