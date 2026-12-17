@@ -6,6 +6,8 @@ struct InboxView: View {
     @Environment(Store.self) private var store
     @Environment(Router.self) private var router
     @Environment(\.pal) private var pal
+    /// Regular width (an iPad): the Mac's layout instead of the iPhone's.
+    @Environment(\.horizontalSizeClass) private var size
     @State private var tab: Tab = .people
     @State private var fold = false
     @State private var picking = false
@@ -18,6 +20,9 @@ struct InboxView: View {
         NavigationStack(path: $router.path) {
             ZStack(alignment: .bottom) {
                 pal.paper.ignoresSafeArea()
+                if size == .regular {
+                    WideHome(tab: $tab, fold: $fold, picking: $picking, reload: reload)
+                } else {
                 VStack(spacing: 14) {
                     HStack(spacing: 12) {
                         RoundButton(icon: "gearshape") { router.path.append(Route.settings) }
@@ -29,6 +34,7 @@ struct InboxView: View {
                     card
                 }
                 tabBar.padding(.horizontal, 12).padding(.bottom, 4)
+                }
             }
             .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(for: Route.self) { r in destination(r) }

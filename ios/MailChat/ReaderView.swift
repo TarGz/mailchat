@@ -8,6 +8,8 @@ struct ReaderView: View {
     @Environment(Router.self) private var router
     @Environment(\.pal) private var pal
     @Environment(\.dismiss) private var dismiss
+    /// Regular width (an iPad): the mail in a centred column, as on the Mac, with ↑ ↓.
+    @Environment(\.horizontalSizeClass) private var size
     let ids: [Int64]
     @State private var id: Int64
     @State private var drag: CGFloat = 0
@@ -29,6 +31,13 @@ struct ReaderView: View {
         return ids[(i + 1)...].lazy.compactMap { store.mail($0) }.first
     }
 
+    private var prev: Mail? {
+        guard let i = ids.firstIndex(of: id) else { return nil }
+        return ids[..<i].reversed().lazy.compactMap { store.mail($0) }.first
+    }
+
+    private var wide: Bool { size == .regular }
+
     var body: some View {
         ZStack(alignment: .bottom) {
             pal.paper.ignoresSafeArea()
@@ -41,7 +50,8 @@ struct ReaderView: View {
                 }
                 edges
                 pullHint
-                if m.count > 1 { replyBar(m) } else { bottomBar(m) }
+                Group { if m.count > 1 { replyBar(m) } else { bottomBar(m) } }
+                    .frame(maxWidth: wide ? 724 : .infinity)
             }
         }
         .toolbar(.hidden, for: .navigationBar)
@@ -68,9 +78,30 @@ struct ReaderView: View {
                 }
                 Spacer()
             }
+            if wide {
+                HStack(spacing: 0) {
+                    step("chevron.up", prev)
+                    step("chevron.down", next)
+                }
+                .background(pal.card, in: Capsule()).cardShadow(pal)
+            }
             RoundButton(icon: m.starred ? "star.fill" : "star", on: m.starred) { store.toggleStar(m, token: session.token) }
         }
-        .padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 6)
+        .padding(.horizontal, wide ? 24 : 16).padding(.top, 8).padding(.bottom, 6)
+    }
+
+    /// ↑ or ↓ on iPad: the previous or next mail of the list.
+    private func step(_ icon: String, _ to: Mail?) -> some View {
+        Button {
+            guard let to else { return }
+            enter = icon == "chevron.up" ? .top : .bottom
+            withAnimation(.snappy) { id = to.id }
+        } label: {
+            Image(systemName: icon).font(.system(size: 17, weight: .medium)).foregroundStyle(pal.ink)
+                .frame(width: 48, height: 48)
+        }
+        .buttonStyle(Press())
+        .disabled(to == nil).opacity(to == nil ? 0.3 : 1)
     }
 
     private func page(_ m: Mail) -> some View {
@@ -79,6 +110,8 @@ struct ReaderView: View {
                 if m.count > 1 { ConversationBody(thread: store.thread(m)) } else { MailCard(m: m) }
             }
             .padding(.horizontal, 12)
+            .frame(maxWidth: wide ? 724 : .infinity)
+            .frame(maxWidth: .infinity)
             .padding(.top, 4)
             .padding(.bottom, 120)
             .offset(x: drag * 0.6)
