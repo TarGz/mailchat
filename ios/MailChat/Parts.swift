@@ -52,6 +52,32 @@ struct AvatarView: View {
 }
 
 extension String {
+    /// The text with its web addresses and mail addresses as links you can touch. Plain-text
+    /// mail writes a link as "label<https://…>": the label becomes the link, the <…> goes.
+    var linked: AttributedString {
+        var plain = self
+        var labelled: [(String, URL)] = []
+        if let re = try? NSRegularExpression(pattern: "([^\\s<>]+)<(https?://[^>\\s]+)>") {
+            let ns = plain as NSString
+            for m in re.matches(in: plain, range: NSRange(location: 0, length: ns.length)).reversed() {
+                let label = ns.substring(with: m.range(at: 1))
+                if let url = URL(string: ns.substring(with: m.range(at: 2))) { labelled.append((label, url)) }
+                plain = (plain as NSString).replacingCharacters(in: m.range, with: label)
+            }
+        }
+        var out = AttributedString(plain)
+        if let d = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) {
+            for m in d.matches(in: plain, range: NSRange(plain.startIndex..., in: plain)) {
+                guard let url = m.url, let r = Range(m.range, in: plain), let ar = Range(r, in: out) else { continue }
+                out[ar].link = url
+            }
+        }
+        for (label, url) in labelled {
+            if let r = out.range(of: label) { out[r].link = url }
+        }
+        return out
+    }
+
     /// The same number on every launch (Swift's hashValue changes per run).
     var stableHash: Int { unicodeScalars.reduce(5381) { ($0 &* 33) &+ Int($1.value) } }
 }
