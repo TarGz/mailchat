@@ -10,6 +10,7 @@ mod crypto;
 mod db;
 mod fetch;
 mod push;
+mod send;
 
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -126,6 +127,43 @@ async fn add_device(State(app): State<App>, h: HeaderMap, Json(b): Json<Device>)
     )
     .map_err(internal)?;
     Ok(Json(json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+struct SendBody {
+    mailbox: i64,
+    to: Vec<String>,
+    subject: String,
+    text: String,
+}
+
+/// Send a mail from one of the user's mailboxes.
+async fn send_mail(State(app): State<App>, h: HeaderMap, Json(b): Json<SendBody>) -> Res {
+    let user = user_of(&app, &h)?;
+    let to: Vec<String> = b.to.iter().map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect();
+    if to.is_empty() {
+        return Err(fail(StatusCode::BAD_REQUEST, "Add someone to send it to"));
+    }
+    let (imap, email, sealed) = {
+        let db = app.db.lock().unwrap();
+        db.query_row("SELECT host, port, username, email, pw_sealed FROM mailboxes WHERE id = ?1 AND user_id = ?2", rusqlite::params![b.mailbox, user], |r| {
+            Ok((fetch::Imap { host: r.get(0)?, port: r.get::<_, i64>(1)? as u16, username: r.get(2)? }, r.get::<_, String>(3)?, r.get::<_, Vec<u8>>(4)?))
+        })
+        .map_err(|_| fail(StatusCode::NOT_FOUND, "No such mailbox"))?
+    };
+    let password = String::from_utf8_lossy(&app.key.open(&sealed).map_err(internal)?).to_string();
+    let out = send::Out { from: email.clone(), to, subject: b.subject, text: b.text };
+    let r = tokio::task::spawn_blocking(move || send::send(&imap, &password, &out)).await.map_err(internal)?;
+    match r {
+        Ok(()) => {
+            println!("[send] mailbox {} sent a mail", b.mailbox);
+            Ok(Json(json!({ "ok": true })))
+        }
+        Err(e) => {
+            println!("[send] mailbox {}: {e}", b.mailbox);
+            Err(fail(StatusCode::BAD_GATEWAY, format!("Not sent: {e}")))
+        }
+    }
 }
 
 async fn remove_device(State(app): State<App>, h: HeaderMap, Path(token): Path<String>) -> Res {
@@ -336,6 +374,7 @@ async fn main() {
         .route("/api/messages", get(messages))
         .route("/api/messages/:id", get(message))
         .route("/api/devices", post(add_device))
+        .route("/api/send", post(send_mail))
         .route("/api/devices/:token", delete(remove_device))
         .with_state(app);
 
