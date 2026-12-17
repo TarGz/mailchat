@@ -11,6 +11,9 @@ on:
 jobs:
   build:
     runs-on: macos-15
+    env:
+      ASC_KEY_ID: 7W8HD3G3H9
+      ASC_ISSUER_ID: 00e76b1a-1dc9-409c-be47-f52be062e623
     steps:
       - uses: actions/checkout@v4
       - name: Make the Xcode project
@@ -31,17 +34,6 @@ jobs:
         with:
           name: MailChat-simulator
           path: MailChat-simulator.zip
-
-  testflight:
-    needs: build
-    runs-on: macos-15
-    env:
-      ASC_KEY_ID: 7W8HD3G3H9
-      ASC_ISSUER_ID: 00e76b1a-1dc9-409c-be47-f52be062e623
-    steps:
-      - uses: actions/checkout@v4
-      - name: Make the Xcode project
-        run: brew install xcodegen && cd ios && xcodegen
       - name: Write the API key
         env:
           ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
