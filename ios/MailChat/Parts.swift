@@ -52,6 +52,28 @@ struct AvatarView: View {
 }
 
 extension String {
+    /// HTML tags in what should be plain text.
+    var looksLikeHTML: Bool {
+        let low = prefix(4000).lowercased()
+        return ["<div", "<table", "<html", "<p>", "<p ", "<br", "<span", "<td"].filter { low.contains($0) }.count >= 2
+    }
+
+    /// HTML as plain text: no style, script or comments, blocks end a line, tags go, common
+    /// entities become their characters.
+    var htmlStripped: String {
+        var s = self
+        for re in ["(?is)<(style|script|head)[^>]*>.*?</\\1>", "(?s)<!--.*?-->"] {
+            s = s.replacingOccurrences(of: re, with: "", options: .regularExpression)
+        }
+        s = s.replacingOccurrences(of: "(?i)<br\\s*/?>", with: "\n", options: .regularExpression)
+        s = s.replacingOccurrences(of: "(?i)</(p|div|tr|li|h[1-6]|table|blockquote)>", with: "\n", options: .regularExpression)
+        s = s.replacingOccurrences(of: "(?i)<a\\s[^>]*href=\"(https?://[^\"]+)\"[^>]*>(.*?)</a>", with: "$2<$1>", options: .regularExpression)
+        s = s.replacingOccurrences(of: "<(?!https?://)[^>]*>", with: "", options: .regularExpression)
+        let entities = ["&nbsp;": " ", "&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": "\"", "&#39;": "'", "&apos;": "'", "&rsquo;": "’", "&eacute;": "é", "&egrave;": "è", "&agrave;": "à", "&ccedil;": "ç", "&euro;": "€", "&zwnj;": "", "&#8203;": ""]
+        for (k, v) in entities { s = s.replacingOccurrences(of: k, with: v) }
+        return s
+    }
+
     /// Mail text without its empty space: lines made only of spaces (or invisible characters)
     /// count as empty, runs of empty lines become one, runs of spaces become one.
     var tidy: String {

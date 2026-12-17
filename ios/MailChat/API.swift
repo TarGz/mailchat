@@ -41,6 +41,15 @@ enum API {
         let date: Int64?
         let text: String?
         let html: String?
+
+        /// The words to read as plain text. Some senders (PayPal…) put HTML in the text part, or
+        /// send no text part: then the text comes from the HTML, without its tags.
+        var plain: String {
+            let t = text ?? ""
+            if !t.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !t.looksLikeHTML { return t }
+            let source = t.looksLikeHTML ? t : (html ?? "")
+            return source.htmlStripped
+        }
     }
 
     private struct Token: Decodable { let token: String }

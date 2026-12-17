@@ -269,7 +269,7 @@ struct MailCard: View {
                     if let html = full.html, !html.isEmpty, !(plain && both) {
                         HTMLView(html: html)
                     } else {
-                        Text((full.text ?? "").tidy.linked).font(.system(size: 16)).lineSpacing(4).foregroundStyle(pal.ink).textSelection(.enabled)
+                        Text(full.plain.tidy.linked).font(.system(size: 16)).lineSpacing(4).foregroundStyle(pal.ink).textSelection(.enabled)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 } else if let error {
@@ -349,7 +349,7 @@ struct ConversationBody: View {
             guard let token = session.token else { return }
             for m in thread where texts[m.id] == nil {
                 if let full = try? await API.message(token: token, id: m.id) {
-                    texts[m.id] = Self.ownText(full.text ?? m.preview)
+                    texts[m.id] = Self.ownText(full.plain.isEmpty ? m.preview : full.plain)
                 }
             }
         }
