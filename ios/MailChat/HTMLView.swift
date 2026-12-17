@@ -54,7 +54,7 @@ private struct Web: UIViewRepresentable {
         /// Links open in Safari, not inside the mail.
         func webView(_ v: WKWebView, decidePolicyFor a: WKNavigationAction) async -> WKNavigationActionPolicy {
             guard a.navigationType == .linkActivated, let url = a.request.url else { return .allow }
-            UIApplication.shared.open(url)
+            await UIApplication.shared.open(url)
             return .cancel
         }
     }
