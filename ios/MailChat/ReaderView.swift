@@ -355,14 +355,30 @@ struct ConversationBody: View {
         }
     }
 
-    /// The new part of a reply: stops at the quoted mail ("> …" or "On … wrote:").
+    /// The new part of a mail, as in a chat: stops at the signature ("-- "), at the quoted mail
+    /// ("> …", "On … wrote:", "Le … a écrit :", Outlook's "From: … Sent:" block or its line of
+    /// underscores, "-----Original Message-----") and at "Sent from my iPhone".
     static func ownText(_ s: String) -> String {
-        var out: [Substring] = []
-        for line in s.split(separator: "\n", omittingEmptySubsequences: false) {
+        let lines = s.replacingOccurrences(of: "\r\n", with: "\n").split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        var out: [String] = []
+        for (i, line) in lines.enumerated() {
             let t = line.trimmingCharacters(in: .whitespaces)
-            if t.hasPrefix(">") || (t.hasPrefix("On ") && t.hasSuffix("wrote:")) || (t.hasPrefix("Le ") && t.hasSuffix("a écrit :")) { break }
+            let low = t.lowercased()
+            let next = i + 1 < lines.count ? lines[i + 1].trimmingCharacters(in: .whitespaces).lowercased() : ""
+            let ends = t == "--" || t == "-- "
+                || t.hasPrefix(">")
+                || (t.count >= 8 && t.allSatisfy { $0 == "_" })
+                || low.contains("original message") || low.contains("message d'origine") || low.contains("forwarded message")
+                || ((low.hasPrefix("on ") || low.hasPrefix("le ")) && (low.hasSuffix("wrote:") || low.hasSuffix("a écrit :") || low.hasSuffix("a écrit:")))
+                || ((low.hasPrefix("on ") || low.hasPrefix("le ")) && (next == "wrote:" || next.hasPrefix("a écrit")))
+                || ((low.hasPrefix("from:") || low.hasPrefix("de :") || low.hasPrefix("de:")) && (next.hasPrefix("sent:") || next.hasPrefix("envoyé :") || next.hasPrefix("date:")))
+                || low.hasPrefix("sent from my ") || low.hasPrefix("envoyé de mon ")
+            if ends { break }
             out.append(line)
         }
-        return out.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        let own = out.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        // Squeeze the blank lines mail programs pile up: one empty line at most.
+        let squeezed = own.replacingOccurrences(of: "\n[ \t]*\n([ \t]*\n)+", with: "\n\n", options: .regularExpression)
+        return squeezed.isEmpty ? s.trimmingCharacters(in: .whitespacesAndNewlines) : squeezed
     }
 }
