@@ -230,6 +230,11 @@ struct MailCard: View {
     let m: Mail
     @State private var full: API.Message?
     @State private var error: String?
+    /// Show the plain text instead of the HTML; kept for every mail.
+    @AppStorage("plainText") private var plain = false
+
+    /// The switch shows only when the mail has both an HTML and a text part.
+    private var both: Bool { !(full?.html ?? "").isEmpty && !(full?.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -245,11 +250,23 @@ struct MailCard: View {
             Text(m.subject.isEmpty ? "(no subject)" : m.subject)
                 .font(.system(size: 23, weight: .bold)).foregroundStyle(pal.ink)
                 .padding(.horizontal, 12).padding(.bottom, 10)
-            CategoryTag(category: m.category).padding(.horizontal, 12)
+            HStack {
+                CategoryTag(category: m.category)
+                Spacer()
+                if both {
+                    HStack(spacing: 0) {
+                        viewChoice("HTML", !plain) { plain = false }
+                        viewChoice("Text", plain) { plain = true }
+                    }
+                    .padding(3)
+                    .background(pal.soft, in: Capsule())
+                }
+            }
+            .padding(.horizontal, 12)
             Rectangle().fill(pal.faint).frame(height: 1).padding(.top, 14)
             Group {
                 if let full {
-                    if let html = full.html, !html.isEmpty {
+                    if let html = full.html, !html.isEmpty, !(plain && both) {
                         HTMLView(html: html)
                     } else {
                         Text(full.text ?? "").font(.system(size: 16)).lineSpacing(4).foregroundStyle(pal.ink).textSelection(.enabled)
@@ -270,6 +287,18 @@ struct MailCard: View {
             guard let token = session.token else { return }
             do { full = try await API.message(token: token, id: m.id) } catch { self.error = error.localizedDescription }
         }
+    }
+}
+
+extension MailCard {
+    func viewChoice(_ label: String, _ on: Bool, _ pick: @escaping () -> Void) -> some View {
+        Button { withAnimation(.snappy) { pick() } } label: {
+            Text(label).font(.system(size: 12.5, weight: .semibold))
+                .foregroundStyle(on ? pal.ink : pal.muted)
+                .padding(.horizontal, 11).frame(minHeight: 26)
+                .background(on ? pal.card : .clear, in: Capsule())
+        }
+        .buttonStyle(.plain)
     }
 }
 
