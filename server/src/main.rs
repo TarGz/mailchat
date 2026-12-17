@@ -109,6 +109,9 @@ async fn logout(State(app): State<App>, h: HeaderMap) -> Res {
 struct Device {
     token: String,
     env: String,
+    /// people, orders, others; missing: people only.
+    #[serde(default)]
+    kinds: Option<Vec<String>>,
 }
 
 /// This iPhone wants notifications of new mail. Signing out of it stops them.
@@ -119,11 +122,13 @@ async fn add_device(State(app): State<App>, h: HeaderMap, Json(b): Json<Device>)
         return Err(fail(StatusCode::BAD_REQUEST, "Not a device token"));
     }
     let env = if b.env == "sandbox" { "sandbox" } else { "production" };
+    let kinds: Vec<String> = b.kinds.unwrap_or_else(|| vec!["people".into()]).into_iter().filter(|k| ["people", "orders", "others"].contains(&k.as_str())).collect();
+    let kinds = kinds.join(",");
     let session = crypto::token_hash(h.get("authorization").and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer ")).unwrap_or(""));
     let db = app.db.lock().unwrap();
     db.execute(
-        "INSERT OR REPLACE INTO devices (token, user_id, session, env, created) VALUES (?1, ?2, ?3, ?4, ?5)",
-        rusqlite::params![token, user, session, env, db::now()],
+        "INSERT OR REPLACE INTO devices (token, user_id, session, env, created, kinds) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        rusqlite::params![token, user, session, env, db::now(), kinds],
     )
     .map_err(internal)?;
     Ok(Json(json!({ "ok": true })))
@@ -162,6 +167,33 @@ async fn send_mail(State(app): State<App>, h: HeaderMap, Json(b): Json<SendBody>
         Err(e) => {
             println!("[send] mailbox {}: {e}", b.mailbox);
             Err(fail(StatusCode::BAD_GATEWAY, format!("Not sent: {e}")))
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct TestPush {
+    token: String,
+}
+
+/// A notification to this iPhone now, to see that the whole chain works.
+async fn test_push(State(app): State<App>, h: HeaderMap, Json(b): Json<TestPush>) -> Res {
+    let user = user_of(&app, &h)?;
+    let Some(push) = app.push.clone() else { return Err(fail(StatusCode::SERVICE_UNAVAILABLE, "Notifications aren't set up on the server")) };
+    let token = b.token.trim().to_lowercase();
+    let env: String = {
+        let db = app.db.lock().unwrap();
+        db.query_row("SELECT env FROM devices WHERE token = ?1 AND user_id = ?2", rusqlite::params![token, user], |r| r.get(0))
+            .map_err(|_| fail(StatusCode::NOT_FOUND, "This iPhone isn't registered on the server yet"))?
+    };
+    let alert = push::Alert { title: "MailChat".into(), body: "Test notification: notifications work.".into(), thread: "test".into(), message_id: 0 };
+    let sent = tokio::task::spawn_blocking(move || push.send(&token, &env, &alert)).await.map_err(internal)?;
+    match sent {
+        push::Sent::Ok => Ok(Json(json!({ "ok": true }))),
+        push::Sent::Gone => Err(fail(StatusCode::GONE, "Apple says this iPhone no longer takes notifications from MailChat")),
+        push::Sent::Failed(e) => {
+            println!("[push] test: {e}");
+            Err(fail(StatusCode::BAD_GATEWAY, format!("Apple refused it: {e}")))
         }
     }
 }
@@ -375,6 +407,7 @@ async fn main() {
         .route("/api/messages/:id", get(message))
         .route("/api/devices", post(add_device))
         .route("/api/send", post(send_mail))
+        .route("/api/devices/test", post(test_push))
         .route("/api/devices/:token", delete(remove_device))
         .with_state(app);
 

@@ -27,6 +27,7 @@ struct Root: View {
     @Environment(Router.self) private var router
     @Environment(Appearance.self) private var look
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.scenePhase) private var phase
 
     var body: some View {
         @Bindable var router = router
@@ -53,6 +54,12 @@ struct Root: View {
         .onChange(of: session.token) { _, t in if t == nil { router.path = NavigationPath() } }
         .task(id: session.token) {
             if let t = session.token, UserDefaults.standard.object(forKey: "notify") as? Bool ?? true { await Push.enable(session: t) }
+        }
+        // Each time the app comes back: register again, in case the server missed it.
+        .onChange(of: phase) { _, p in
+            if p == .active, let t = session.token, UserDefaults.standard.object(forKey: "notify") as? Bool ?? true {
+                Task { await Push.enable(session: t) }
+            }
         }
     }
 }

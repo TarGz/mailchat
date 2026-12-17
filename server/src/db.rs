@@ -54,6 +54,8 @@ pub fn open(dir: &Path) -> Result<Connection, String> {
          );",
     )
     .map_err(|e| e.to_string())?;
+    // Which kinds of mail notify this iPhone: people, orders, others (comma-separated).
+    let _ = c.execute("ALTER TABLE devices ADD COLUMN kinds TEXT NOT NULL DEFAULT 'people'", []);
     Ok(c)
 }
 

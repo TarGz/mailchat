@@ -41,6 +41,10 @@ struct SettingsView: View {
     @Environment(Appearance.self) private var look
     @Environment(\.pal) private var pal
     @AppStorage("notify") private var notify = true
+    @AppStorage("notify.people") private var notifyPeople = true
+    @AppStorage("notify.orders") private var notifyOrders = false
+    @AppStorage("notify.others") private var notifyOthers = false
+    @State private var testing = false
 
     var body: some View {
         Page(title: "Settings") {
@@ -83,7 +87,7 @@ struct SettingsView: View {
                                 .frame(width: 38, height: 38).background(pal.rustBg, in: RoundedRectangle(cornerRadius: 12))
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("New mail notifications").font(.system(size: 16.5)).foregroundStyle(pal.ink)
-                                Text(Push.denied && notify ? "Turned off in iOS Settings → MailChat" : "Mail from people only")
+                                Text(Push.denied && notify ? "Turned off in iOS Settings → MailChatTerraz" : kindsLabel)
                                     .font(.system(size: 13)).foregroundStyle(Push.denied && notify ? pal.red : pal.muted)
                             }
                             Spacer()
@@ -94,6 +98,32 @@ struct SettingsView: View {
                                 }
                         }
                         .padding(.horizontal, 18).padding(.vertical, 12)
+                        if notify {
+                            Hairline()
+                            kindToggle("People", $notifyPeople)
+                            Hairline()
+                            kindToggle("Orders", $notifyOrders)
+                            Hairline()
+                            kindToggle("Others", $notifyOthers)
+                            Hairline()
+                            Button {
+                                guard let t = session.token, !testing else { return }
+                                testing = true
+                                Task {
+                                    let why = await Push.test(session: t)
+                                    store.toast = Toast(text: why ?? "Test sent. It arrives in a few seconds.")
+                                    testing = false
+                                }
+                            } label: {
+                                HStack {
+                                    Text("Send Test Notification").font(.system(size: 16.5)).foregroundStyle(pal.rust)
+                                    Spacer()
+                                    if testing { ProgressView() }
+                                }
+                                .padding(.horizontal, 18).padding(.vertical, 14).contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                        }
                         Hairline()
                         NavigationLink(value: Route.appearance) {
                             Cell(icon: "sun.max", tint: Color(hex: 0x9A7212), bg: Color(hex: 0x9A7212).opacity(0.14), title: "Appearance", value: look.label)
@@ -104,6 +134,22 @@ struct SettingsView: View {
                 .padding(.bottom, 40)
             }
         }
+    }
+
+    private var kindsLabel: String {
+        let on = [("People", notifyPeople), ("Orders", notifyOrders), ("Others", notifyOthers)].filter(\.1).map(\.0)
+        return on.isEmpty ? "No kind of mail chosen" : on.joined(separator: ", ")
+    }
+
+    /// One kind of mail that notifies, or not; the server learns it at once.
+    private func kindToggle(_ title: String, _ on: Binding<Bool>) -> some View {
+        HStack {
+            Text(title).font(.system(size: 16)).foregroundStyle(pal.ink)
+            Spacer()
+            Toggle("", isOn: on).labelsHidden()
+                .onChange(of: on.wrappedValue) { _, _ in Task { await Push.upload() } }
+        }
+        .padding(.leading, 70).padding(.trailing, 18).padding(.vertical, 8)
     }
 
     private var displayName: String {

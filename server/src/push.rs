@@ -104,8 +104,8 @@ impl Apns {
     }
 }
 
-/// The Mac's rule for People: not an order, not a mailing.
-pub fn is_person(from_addr: &str, subject: &str) -> bool {
+/// The Mac's rule: order words, then bulk senders, else a person. "people", "orders" or "others".
+pub fn category(from_addr: &str, subject: &str) -> &'static str {
     const ORDER: [&str; 16] = [
         "order", "receipt", "invoice", "shipped", "delivery", "payment", "pickup", "booking", "renewal", "refund", "commande", "facture",
         "livraison", "colis", "billet", "reçu",
@@ -113,5 +113,11 @@ pub fn is_person(from_addr: &str, subject: &str) -> bool {
     const BULK: [&str; 9] = ["noreply", "no-reply", "news", "newsletter", "notification", "info@", "marketing", "hello@", "contact@"];
     let text = format!("{subject} {from_addr}").to_lowercase();
     let addr = from_addr.to_lowercase();
-    !ORDER.iter().any(|w| text.contains(w)) && !BULK.iter().any(|b| addr.starts_with(b)) && !addr.contains("noreply")
+    if ORDER.iter().any(|w| text.contains(w)) {
+        "orders"
+    } else if BULK.iter().any(|b| addr.starts_with(b)) || addr.contains("noreply") {
+        "others"
+    } else {
+        "people"
+    }
 }

@@ -1,8 +1,17 @@
 // MailChat version. Must match `version` in app/Cargo.toml, which the binary reads.
 // Every commit bumps both together and adds an entry at the top of CHANGELOG.
-const VERSION = "0.27.1";
+const VERSION = "0.28.0";
 
 const CHANGELOG = [
+  {
+    version: "0.28.0",
+    date: "2026-12-17",
+    changes: [
+      "iPhone: Settings → This iPhone → New mail notifications now has People, Orders and Others switches (People on by default) and a Send Test Notification button that says what is wrong when nothing arrives",
+      "iPhone: registers for notifications again each time the app comes back, so a server that missed it gets it",
+      "Server: each iPhone keeps its kinds of mail to notify; POST /api/devices/test sends a test notification to this iPhone",
+    ],
+  },
   {
     version: "0.27.1",
     date: "2026-12-17",

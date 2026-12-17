@@ -71,9 +71,14 @@ enum API {
     }
 
     /// This iPhone takes notifications of new mail.
-    static func addDevice(token: String, device: String, env: String) async throws {
-        let b = try JSONSerialization.data(withJSONObject: ["token": device, "env": env])
+    static func addDevice(token: String, device: String, env: String, kinds: [String]) async throws {
+        let b = try JSONSerialization.data(withJSONObject: ["token": device, "env": env, "kinds": kinds] as [String: Any])
         let _: [String: Bool] = try await call("POST", "/api/devices", token: token, body: b)
+    }
+
+    static func testPush(token: String, device: String) async throws {
+        let b = try JSONSerialization.data(withJSONObject: ["token": device])
+        let _: [String: Bool] = try await call("POST", "/api/devices/test", token: token, body: b)
     }
 
     static func removeDevice(token: String, device: String) async throws {

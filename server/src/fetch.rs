@@ -141,7 +141,7 @@ fn fetch_inbox(app: &App, id: i64, imap: &Imap, password: &str) -> Result<usize,
     let mut added = 0;
     // The first fetch of a mailbox brings old mail: no notifications for it.
     let first = known.is_empty();
-    let mut fresh: Vec<(i64, String, String)> = Vec::new();
+    let mut fresh: Vec<(i64, String, String, &str)> = Vec::new();
     for chunk in missing.chunks(50) {
         let set = chunk.iter().map(|u| u.to_string()).collect::<Vec<_>>().join(",");
         let fetches = s.uid_fetch(set, "(UID FLAGS INTERNALDATE BODY.PEEK[])").map_err(|e| format!("Download failed: {e}"))?;
@@ -159,9 +159,9 @@ fn fetch_inbox(app: &App, id: i64, imap: &Imap, password: &str) -> Result<usize,
                 )
                 .unwrap_or(0);
             added += n;
-            if n > 0 && !first && m.unread && m.date > crate::db::now() - 86400 && crate::push::is_person(&m.from_addr, &m.subject) {
+            if n > 0 && !first && m.unread && m.date > crate::db::now() - 86400 {
                 let who = if m.from_name.trim().is_empty() { m.from_addr.clone() } else { m.from_name.clone() };
-                fresh.push((db.last_insert_rowid(), who, m.subject.clone()));
+                fresh.push((db.last_insert_rowid(), who, m.subject.clone(), crate::push::category(&m.from_addr, &m.subject)));
             }
         }
     }
@@ -205,9 +205,9 @@ pub fn poll_forever(app: App, every: std::time::Duration) {
     }
 }
 
-/// New mail from people: a notification on each iPhone of the mailbox's owner.
-/// More than three at once: one notification that says how many.
-fn notify(app: &App, mailbox: i64, fresh: Vec<(i64, String, String)>) {
+/// New mail: a notification on each iPhone of the mailbox's owner, for the kinds it chose
+/// (people by default). More than three at once: one notification that says how many.
+fn notify(app: &App, mailbox: i64, fresh: Vec<(i64, String, String, &str)>) {
     let Some(push) = app.push.as_ref() else { return };
     if fresh.is_empty() {
         return;
@@ -215,21 +215,35 @@ fn notify(app: &App, mailbox: i64, fresh: Vec<(i64, String, String)>) {
     let (email, devices) = {
         let db = app.db.lock().unwrap();
         let email: String = db.query_row("SELECT email FROM mailboxes WHERE id = ?1", [mailbox], |r| r.get(0)).unwrap_or_default();
-        let devices: Vec<(String, String)> = db
-            .prepare("SELECT d.token, d.env FROM devices d JOIN mailboxes m ON m.user_id = d.user_id WHERE m.id = ?1")
-            .and_then(|mut q| q.query_map([mailbox], |r| Ok((r.get(0)?, r.get(1)?)))?.collect())
+        let devices: Vec<(String, String, String)> = db
+            .prepare("SELECT d.token, d.env, d.kinds FROM devices d JOIN mailboxes m ON m.user_id = d.user_id WHERE m.id = ?1")
+            .and_then(|mut q| q.query_map([mailbox], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect())
             .unwrap_or_default();
         (email, devices)
     };
-    if devices.is_empty() {
-        return;
-    }
-    let alerts: Vec<crate::push::Alert> = if fresh.len() > 3 {
-        vec![crate::push::Alert { title: format!("{} new mails", fresh.len()), body: fresh.iter().map(|f| f.1.as_str()).take(4).collect::<Vec<_>>().join(", "), thread: email.clone(), message_id: fresh[0].0 }]
-    } else {
-        fresh.into_iter().map(|(id, who, subject)| crate::push::Alert { title: who, body: if subject.trim().is_empty() { "(no subject)".into() } else { subject }, thread: email.clone(), message_id: id }).collect()
-    };
-    for (token, env) in devices {
+    for (token, env, kinds) in devices {
+        let wanted: Vec<&(i64, String, String, &str)> = fresh.iter().filter(|f| kinds.split(',').any(|k| k == f.3)).collect();
+        if wanted.is_empty() {
+            continue;
+        }
+        let alerts: Vec<crate::push::Alert> = if wanted.len() > 3 {
+            vec![crate::push::Alert {
+                title: format!("{} new mails", wanted.len()),
+                body: wanted.iter().map(|f| f.1.as_str()).take(4).collect::<Vec<_>>().join(", "),
+                thread: email.clone(),
+                message_id: wanted[0].0,
+            }]
+        } else {
+            wanted
+                .iter()
+                .map(|(id, who, subject, _)| crate::push::Alert {
+                    title: who.clone(),
+                    body: if subject.trim().is_empty() { "(no subject)".into() } else { subject.clone() },
+                    thread: email.clone(),
+                    message_id: *id,
+                })
+                .collect()
+        };
         for a in &alerts {
             match push.send(&token, &env, a) {
                 crate::push::Sent::Ok => {}
