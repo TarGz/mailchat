@@ -139,6 +139,9 @@ fn fetch_inbox(app: &App, id: i64, imap: &Imap, password: &str) -> Result<usize,
     };
     let (have, missing): (Vec<u32>, Vec<u32>) = uids.into_iter().partition(|u| known.contains(u));
     let mut added = 0;
+    // The first fetch of a mailbox brings old mail: no notifications for it.
+    let first = known.is_empty();
+    let mut fresh: Vec<(i64, String, String)> = Vec::new();
     for chunk in missing.chunks(50) {
         let set = chunk.iter().map(|u| u.to_string()).collect::<Vec<_>>().join(",");
         let fetches = s.uid_fetch(set, "(UID FLAGS INTERNALDATE BODY.PEEK[])").map_err(|e| format!("Download failed: {e}"))?;
@@ -148,13 +151,18 @@ fn fetch_inbox(app: &App, id: i64, imap: &Imap, password: &str) -> Result<usize,
             let k = &app.key;
             let sealed = k.seal(&m.raw);
             let (from_name, from_addr, subject, preview) = (k.seal_str(&m.from_name), k.seal_str(&m.from_addr), k.seal_str(&m.subject), k.seal_str(&m.preview));
-            added += db
+            let n = db
                 .execute(
                     "INSERT OR IGNORE INTO messages (mailbox_id, uid, from_name, from_addr, subject, date, preview, unread, raw_sealed)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                     rusqlite::params![id, m.uid, from_name, from_addr, subject, m.date, preview, m.unread, sealed],
                 )
                 .unwrap_or(0);
+            added += n;
+            if n > 0 && !first && m.unread && m.date > crate::db::now() - 86400 && crate::push::is_person(&m.from_addr, &m.subject) {
+                let who = if m.from_name.trim().is_empty() { m.from_addr.clone() } else { m.from_name.clone() };
+                fresh.push((db.last_insert_rowid(), who, m.subject.clone()));
+            }
         }
     }
     // Read state of the mail already here, as it is on the server now.
@@ -177,6 +185,7 @@ fn fetch_inbox(app: &App, id: i64, imap: &Imap, password: &str) -> Result<usize,
         }
     }
     let _ = s.logout();
+    notify(app, id, fresh);
     Ok(added)
 }
 
@@ -193,5 +202,44 @@ pub fn poll_forever(app: App, every: std::time::Duration) {
             sync_mailbox(&app, id);
         }
         std::thread::sleep(every);
+    }
+}
+
+/// New mail from people: a notification on each iPhone of the mailbox's owner.
+/// More than three at once: one notification that says how many.
+fn notify(app: &App, mailbox: i64, fresh: Vec<(i64, String, String)>) {
+    let Some(push) = app.push.as_ref() else { return };
+    if fresh.is_empty() {
+        return;
+    }
+    let (email, devices) = {
+        let db = app.db.lock().unwrap();
+        let email: String = db.query_row("SELECT email FROM mailboxes WHERE id = ?1", [mailbox], |r| r.get(0)).unwrap_or_default();
+        let devices: Vec<(String, String)> = db
+            .prepare("SELECT d.token, d.env FROM devices d JOIN mailboxes m ON m.user_id = d.user_id WHERE m.id = ?1")
+            .and_then(|mut q| q.query_map([mailbox], |r| Ok((r.get(0)?, r.get(1)?)))?.collect())
+            .unwrap_or_default();
+        (email, devices)
+    };
+    if devices.is_empty() {
+        return;
+    }
+    let alerts: Vec<crate::push::Alert> = if fresh.len() > 3 {
+        vec![crate::push::Alert { title: format!("{} new mails", fresh.len()), body: fresh.iter().map(|f| f.1.as_str()).take(4).collect::<Vec<_>>().join(", "), thread: email.clone(), message_id: fresh[0].0 }]
+    } else {
+        fresh.into_iter().map(|(id, who, subject)| crate::push::Alert { title: who, body: if subject.trim().is_empty() { "(no subject)".into() } else { subject }, thread: email.clone(), message_id: id }).collect()
+    };
+    for (token, env) in devices {
+        for a in &alerts {
+            match push.send(&token, &env, a) {
+                crate::push::Sent::Ok => {}
+                crate::push::Sent::Gone => {
+                    let _ = app.db.lock().unwrap().execute("DELETE FROM devices WHERE token = ?1", [&token]);
+                    println!("[push] device gone, removed");
+                    break;
+                }
+                crate::push::Sent::Failed(e) => println!("[push] {e}"),
+            }
+        }
     }
 }

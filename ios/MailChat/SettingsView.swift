@@ -83,10 +83,15 @@ struct SettingsView: View {
                                 .frame(width: 38, height: 38).background(pal.rustBg, in: RoundedRectangle(cornerRadius: 12))
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("New mail notifications").font(.system(size: 16.5)).foregroundStyle(pal.ink)
-                                Text("People only").font(.system(size: 13)).foregroundStyle(pal.muted)
+                                Text(Push.denied && notify ? "Turned off in iOS Settings → MailChat" : "Mail from people only")
+                                    .font(.system(size: 13)).foregroundStyle(Push.denied && notify ? pal.red : pal.muted)
                             }
                             Spacer()
                             Toggle("", isOn: $notify).labelsHidden()
+                                .onChange(of: notify) { _, on in
+                                    guard let t = session.token else { return }
+                                    Task { if on { await Push.enable(session: t) } else { await Push.disable(session: t) } }
+                                }
                         }
                         .padding(.horizontal, 18).padding(.vertical, 12)
                         Hairline()

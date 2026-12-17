@@ -70,6 +70,16 @@ enum API {
         let _: [String: Int64] = try await call("POST", "/api/mailboxes", token: token, body: try JSONSerialization.data(withJSONObject: b))
     }
 
+    /// This iPhone takes notifications of new mail.
+    static func addDevice(token: String, device: String, env: String) async throws {
+        let b = try JSONSerialization.data(withJSONObject: ["token": device, "env": env])
+        let _: [String: Bool] = try await call("POST", "/api/devices", token: token, body: b)
+    }
+
+    static func removeDevice(token: String, device: String) async throws {
+        let _: [String: Bool] = try await call("DELETE", "/api/devices/\(device)", token: token, body: nil)
+    }
+
     static func signOut(token: String) async {
         let _: [String: Bool]? = try? await call("POST", "/api/logout", token: token, body: nil)
     }

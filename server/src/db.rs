@@ -44,7 +44,14 @@ pub fn open(dir: &Path) -> Result<Connection, String> {
              raw_sealed BLOB NOT NULL,
              UNIQUE (mailbox_id, uid)
          );
-         CREATE INDEX IF NOT EXISTS messages_by_date ON messages (mailbox_id, date DESC);",
+         CREATE INDEX IF NOT EXISTS messages_by_date ON messages (mailbox_id, date DESC);
+         CREATE TABLE IF NOT EXISTS devices (
+             token TEXT PRIMARY KEY,
+             user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+             session TEXT NOT NULL,
+             env TEXT NOT NULL,
+             created INTEGER NOT NULL
+         );",
     )
     .map_err(|e| e.to_string())?;
     Ok(c)

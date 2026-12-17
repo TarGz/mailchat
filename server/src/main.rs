@@ -5,13 +5,15 @@
 //   MAILCHAT_DATA    folder for the database and the key (default ./data)
 //   MAILCHAT_ADDR    where to listen (default 127.0.0.1:8787)
 //   MAILCHAT_INVITE  the code needed to create a MailChat account; unset: no one can sign up
+//   APNS_*           notifications to the iPhone app: see push.rs
 mod crypto;
 mod db;
 mod fetch;
+mod push;
 
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
-use axum::routing::{get, post, put};
+use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -22,6 +24,7 @@ pub struct App {
     pub db: Arc<Mutex<rusqlite::Connection>>,
     pub key: Arc<crypto::Key>,
     pub invite: Option<String>,
+    pub push: Option<Arc<push::Apns>>,
 }
 
 type Res = Result<Json<Value>, (StatusCode, Json<Value>)>;
@@ -95,7 +98,40 @@ async fn login(State(app): State<App>, Json(b): Json<Login>) -> Res {
 async fn logout(State(app): State<App>, h: HeaderMap) -> Res {
     let token = h.get("authorization").and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer ")).unwrap_or("");
     let db = app.db.lock().unwrap();
-    db.execute("DELETE FROM tokens WHERE hash = ?1", [crypto::token_hash(token)]).map_err(internal)?;
+    let hash = crypto::token_hash(token);
+    db.execute("DELETE FROM tokens WHERE hash = ?1", [&hash]).map_err(internal)?;
+    db.execute("DELETE FROM devices WHERE session = ?1", [&hash]).map_err(internal)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+struct Device {
+    token: String,
+    env: String,
+}
+
+/// This iPhone wants notifications of new mail. Signing out of it stops them.
+async fn add_device(State(app): State<App>, h: HeaderMap, Json(b): Json<Device>) -> Res {
+    let user = user_of(&app, &h)?;
+    let token = b.token.trim().to_lowercase();
+    if token.is_empty() || !token.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err(fail(StatusCode::BAD_REQUEST, "Not a device token"));
+    }
+    let env = if b.env == "sandbox" { "sandbox" } else { "production" };
+    let session = crypto::token_hash(h.get("authorization").and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer ")).unwrap_or(""));
+    let db = app.db.lock().unwrap();
+    db.execute(
+        "INSERT OR REPLACE INTO devices (token, user_id, session, env, created) VALUES (?1, ?2, ?3, ?4, ?5)",
+        rusqlite::params![token, user, session, env, db::now()],
+    )
+    .map_err(internal)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn remove_device(State(app): State<App>, h: HeaderMap, Path(token): Path<String>) -> Res {
+    let user = user_of(&app, &h)?;
+    let db = app.db.lock().unwrap();
+    db.execute("DELETE FROM devices WHERE token = ?1 AND user_id = ?2", rusqlite::params![token.to_lowercase(), user]).map_err(internal)?;
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -282,7 +318,9 @@ async fn main() {
     if invite.is_none() {
         println!("MAILCHAT_INVITE is not set: no one can create an account");
     }
-    let app = App { db: Arc::new(Mutex::new(conn)), key: Arc::new(key), invite };
+    let push = push::Apns::from_env().map(Arc::new);
+    println!("{}", if push.is_some() { "Notifications on (APNs)" } else { "APNS_KEY_PATH, APNS_KEY_ID or APNS_TEAM_ID not set: no notifications" });
+    let app = App { db: Arc::new(Mutex::new(conn)), key: Arc::new(key), invite, push };
 
     let poller = app.clone();
     std::thread::spawn(move || fetch::poll_forever(poller, std::time::Duration::from_secs(180)));
@@ -297,6 +335,8 @@ async fn main() {
         .route("/api/credentials", get(credentials))
         .route("/api/messages", get(messages))
         .route("/api/messages/:id", get(message))
+        .route("/api/devices", post(add_device))
+        .route("/api/devices/:token", delete(remove_device))
         .with_state(app);
 
     let addr = std::env::var("MAILCHAT_ADDR").unwrap_or_else(|_| "127.0.0.1:8787".into());

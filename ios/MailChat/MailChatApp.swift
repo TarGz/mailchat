@@ -2,6 +2,7 @@ import SwiftUI
 
 @main
 struct MailChatApp: App {
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @State private var session = Session()
     @State private var store = Store()
     @State private var router = Router()
@@ -50,5 +51,8 @@ struct Root: View {
             ComposeView(draft: d).environment(\.pal, pal)
         }
         .onChange(of: session.token) { _, t in if t == nil { router.path = NavigationPath() } }
+        .task(id: session.token) {
+            if let t = session.token, UserDefaults.standard.object(forKey: "notify") as? Bool ?? true { await Push.enable(session: t) }
+        }
     }
 }
