@@ -19,5 +19,14 @@ jobs:
           cd ios
           xcodebuild -project MailChat.xcodeproj -scheme MailChat \
             -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO build | tail -40
           test ${PIPESTATUS[0]} -eq 0
+      - name: Zip the app for Appetize
+        run: |
+          cd ios/build/Build/Products/Debug-iphonesimulator
+          ditto -c -k --sequesterRsrc --keepParent MailChat.app "$GITHUB_WORKSPACE/MailChat-simulator.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MailChat-simulator
+          path: MailChat-simulator.zip
