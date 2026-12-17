@@ -12,7 +12,7 @@ jobs:
   build:
     runs-on: macos-15
     env:
-      ASC_KEY_ID: 7W8HD3G3H9
+      ASC_KEY_ID: P47YYFBLK2
       ASC_ISSUER_ID: 00e76b1a-1dc9-409c-be47-f52be062e623
     steps:
       - uses: actions/checkout@v4
