@@ -324,6 +324,8 @@ struct ConversationBody: View {
     @Environment(\.pal) private var pal
     let thread: [Mail]
     @State private var texts: [Int64: String] = [:]
+    /// The mail whose original is shown in a sheet.
+    @State private var original: Mail?
 
     var body: some View {
         VStack(spacing: 6) {
@@ -334,8 +336,14 @@ struct ConversationBody: View {
             ForEach(thread) { m in
                 let mine = store.isMine(m.fromAddr)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text((texts[m.id] ?? m.preview).tidy.linked).font(.system(size: 16)).lineSpacing(2)
-                    Text(m.date.shortLabel).font(.system(size: 11.5)).opacity(0.55)
+                    // A mail with nothing but a signature: its subject stands for it.
+                    let own = texts[m.id] ?? m.preview
+                    Text((own.isEmpty ? m.subject : own).tidy.linked).font(.system(size: 16)).lineSpacing(2)
+                    HStack(spacing: 10) {
+                        Text(m.date.shortLabel).opacity(0.55)
+                        Button("Original") { original = m }.buttonStyle(.plain).fontWeight(.semibold).opacity(0.75)
+                    }
+                    .font(.system(size: 11.5))
                 }
                 .foregroundStyle(mine ? pal.pillInk : pal.ink)
                 .padding(.horizontal, 15).padding(.vertical, 11)
@@ -343,6 +351,13 @@ struct ConversationBody: View {
                 .shadow(color: .black.opacity(mine ? 0 : 0.05), radius: 1, y: 1)
                 .frame(maxWidth: 310, alignment: mine ? .trailing : .leading)
                 .frame(maxWidth: .infinity, alignment: mine ? .trailing : .leading)
+            }
+        }
+        .sheet(item: $original) { m in
+            NavigationStack {
+                ScrollView { MailCard(m: m).padding(12) }
+                    .background(pal.paper)
+                    .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Done") { original = nil } } }
             }
         }
         .task(id: thread.map(\.id)) {
@@ -379,6 +394,6 @@ struct ConversationBody: View {
         let own = out.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
         // Squeeze the blank lines mail programs pile up: one empty line at most.
         let squeezed = own.replacingOccurrences(of: "\n[ \t]*\n([ \t]*\n)+", with: "\n\n", options: .regularExpression)
-        return squeezed.isEmpty ? s.trimmingCharacters(in: .whitespacesAndNewlines) : squeezed
+        return squeezed
     }
 }

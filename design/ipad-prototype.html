@@ -1,0 +1,522 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MailChat iPad — prototype</title>
+<style>
+:root {
+  --bg:#F5F4F0; --card:#FFFFFF; --ink:#1D1D1F; --muted:#6E6E73; --faint:#E6E5E1; --hover:#F4F3F0;
+  --rust:#B05238; --rust-bg:#FBEAE5; --chip-bg:#F0EFEC; --pill:#1C1C1E; --blue:#3455D8; --green:#3E8E5A; --green-bg:#E3F2E8;
+  --blue-bg:#E6EBFB; --amber:#D9822B;
+  --shadow:0 1px 8px rgba(0,0,0,.05);
+  --ease:cubic-bezier(.32,.72,0,1);
+}
+* { box-sizing:border-box; margin:0; padding:0; -webkit-tap-highlight-color:transparent; }
+html, body { height:100%; }
+body { font-family:-apple-system, "SF Pro Text", system-ui, sans-serif; background:#D8D5CE; color:var(--ink);
+       display:flex; flex-direction:column; align-items:center; min-height:100vh; overflow:hidden; }
+button, input, textarea { font:inherit; color:inherit; border:none; background:none; outline:none; }
+button { cursor:pointer; }
+svg.ic { width:20px; height:20px; fill:none; stroke:currentColor; stroke-width:1.75; stroke-linecap:round; stroke-linejoin:round; flex:none; }
+
+/* ---------- controls outside the iPad ---------- */
+.top { display:flex; align-items:center; gap:18px; padding:16px 20px 0; flex:none; }
+.top h1 { font-size:17px; letter-spacing:-.2px; }
+.seg { display:flex; background:rgba(255,255,255,.55); border-radius:14px; padding:3px; }
+.seg button { padding:8px 16px; border-radius:11px; font-size:14px; font-weight:600; color:#55555a; }
+.seg button.on { background:#fff; color:var(--ink); box-shadow:0 1px 3px rgba(0,0,0,.08); }
+.hint { font-size:12.5px; color:#55555a; max-width:520px; }
+.stage { flex:1; width:100%; display:flex; align-items:center; justify-content:center; min-height:0; }
+
+/* ---------- the iPad ---------- */
+.ipad { position:relative; background:var(--bg); border-radius:38px; overflow:hidden; flex:none;
+        box-shadow:0 0 0 14px #1c1c1e, 0 0 0 15.5px #4a4a4e, 0 40px 90px rgba(0,0,0,.3); user-select:none; }
+.ipad.land { width:1194px; height:834px; }
+.ipad.port { width:834px; height:1194px; }
+.status { position:absolute; top:0; left:0; right:0; height:30px; display:flex; justify-content:space-between; align-items:center;
+          padding:0 26px; font-weight:600; font-size:14px; z-index:50; pointer-events:none; }
+.status .r { display:flex; gap:6px; align-items:center; }
+.batt { width:25px; height:12px; border-radius:3.5px; background:currentColor; position:relative; }
+.batt::after { content:"84"; position:absolute; inset:0; font-size:9px; font-weight:700; display:flex; align-items:center; justify-content:center; color:var(--bg); }
+.homebar { position:absolute; bottom:8px; left:50%; transform:translateX(-50%); width:300px; height:5px; border-radius:3px; background:var(--ink); z-index:60; pointer-events:none; opacity:.8; }
+.screen { position:absolute; inset:30px 0 0; }
+.page { position:absolute; inset:0; padding:14px 40px 0; display:flex; flex-direction:column; transition:opacity .25s, transform .35s var(--ease); }
+.ipad.port .page { padding:14px 24px 0; }
+.page.away { opacity:0; transform:translateX(-30px); pointer-events:none; }
+.page.reader.away { transform:translateX(30px); }
+
+/* ---------- home: top bar, as on the Mac ---------- */
+.tbar { display:flex; align-items:center; gap:12px; }
+.mailbox { display:flex; align-items:center; gap:8px; font-size:28px; font-weight:700; white-space:nowrap; letter-spacing:-.4px; }
+.mailbox .chev { width:28px; height:28px; border-radius:50%; background:var(--card); display:grid; place-items:center; }
+.mailbox .chev svg { width:13px; height:13px; stroke-width:2.4; }
+.search { flex:1; display:flex; align-items:center; gap:10px; height:46px; background:var(--card); border-radius:23px; padding:0 18px; color:var(--muted); font-size:16px; box-shadow:var(--shadow); cursor:text; }
+.search svg { width:18px; height:18px; }
+.search input { flex:1; color:var(--ink); }
+.search input::placeholder { color:var(--muted); }
+.kbd { font-size:11px; background:var(--chip-bg); color:var(--muted); border-radius:5px; padding:2px 6px; }
+.iconbtn { width:46px; height:46px; border-radius:50%; background:var(--card); display:grid; place-items:center; flex:none; box-shadow:var(--shadow); }
+.iconbtn:active, .tool:active, .pbtn:active, .reply:active, .compose:active { transform:scale(.95); }
+.compose { display:flex; align-items:center; gap:8px; height:46px; padding:0 20px; border-radius:23px; background:var(--pill); color:#fff; font-weight:600; font-size:15.5px; flex:none; }
+.compose svg { width:17px; height:17px; }
+
+/* tabs row */
+.row2 { display:flex; align-items:center; gap:10px; margin-top:16px; }
+.tabs { display:flex; gap:4px; background:var(--card); border-radius:24px; padding:4px; box-shadow:var(--shadow); }
+.tab { display:flex; align-items:center; gap:7px; height:40px; padding:0 15px; border-radius:20px; font-size:15px; font-weight:500; }
+.tab svg { width:17px; height:17px; }
+.tab.sel { background:var(--pill); color:#fff; }
+.tab .n { min-width:20px; height:20px; border-radius:10px; background:var(--chip-bg); color:var(--ink); font-size:11.5px; display:grid; place-items:center; padding:0 6px; font-weight:600; }
+.tab.sel .n { background:#fff; color:var(--pill); }
+.ipad.port .tab .lbl { display:none; }
+.ipad.port .tab.sel .lbl { display:inline; }
+.tools { margin-left:auto; display:flex; align-items:center; gap:2px; background:var(--card); border-radius:22px; padding:3px 6px; font-size:13px; color:var(--muted); box-shadow:var(--shadow); }
+.tool { width:40px; height:40px; border-radius:20px; display:grid; place-items:center; color:var(--ink); }
+.tool.on { background:var(--chip-bg); }
+.sync { display:flex; align-items:center; gap:6px; padding:0 8px; white-space:nowrap; }
+.sync i { width:7px; height:7px; border-radius:50%; background:var(--green); display:inline-block; }
+.ipad.port .sync span { display:none; }
+
+/* list */
+.scroll { flex:1; overflow-y:auto; scrollbar-width:none; padding:16px 0 40px; min-height:0; }
+.scroll::-webkit-scrollbar { display:none; }
+.list { background:var(--card); border-radius:20px; padding:6px; box-shadow:var(--shadow); }
+.mail { position:relative; display:flex; align-items:center; height:62px; padding:0 14px; border-radius:12px; gap:12px; cursor:pointer; }
+.mail:active, .mail.hl { background:var(--hover); }
+.mail .bar { position:absolute; left:0; top:12px; bottom:12px; width:3px; border-radius:2px; }
+.dot { width:8px; flex:none; display:grid; place-items:center; }
+.dot i { width:8px; height:8px; border-radius:50%; background:var(--blue); }
+.av { width:36px; height:36px; border-radius:50%; flex:none; display:grid; place-items:center; font-weight:700; color:#fff; font-size:15px; }
+.av.logo { border-radius:9px; border:1px solid var(--faint); background:#fff; font-size:18px; }
+.av.lg { width:48px; height:48px; font-size:20px; }
+.av.lg.logo { border-radius:12px; font-size:23px; }
+.sender { width:170px; flex:none; font-size:15.5px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.ipad.port .sender { width:130px; }
+.text { flex:1; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-size:15.5px; }
+.text .snip { color:var(--muted); font-size:14px; margin-left:8px; }
+.ipad.port .text .snip { display:none; }
+.mail.unread .sender, .mail.unread .subj { font-weight:650; }
+.mail.read .sender, .mail.read .subj { color:#4a4a4e; }
+.time { font-size:13.5px; color:var(--muted); flex:none; width:72px; text-align:right; display:flex; justify-content:flex-end; gap:5px; align-items:center; }
+.time svg { width:13px; height:13px; fill:var(--amber); stroke:var(--amber); }
+.chip { font-size:12px; border-radius:7px; padding:4px 9px; background:var(--chip-bg); color:var(--muted); flex:none; width:64px; text-align:center; }
+.chip.people { background:var(--rust-bg); color:var(--rust); }
+.ipad.port .chip { display:none; }
+.folded { margin-top:14px; background:var(--card); border-radius:20px; display:flex; align-items:center; gap:12px; padding:16px 20px; font-size:15px; color:var(--muted); cursor:pointer; box-shadow:var(--shadow); }
+.folded b { color:var(--ink); }
+.folded .ar { margin-left:auto; transition:transform .2s; }
+.folded.open .ar { transform:rotate(180deg); }
+.nothing { text-align:center; color:var(--muted); padding:60px 0; font-size:15px; }
+
+/* ---------- reader: as on the Mac ---------- */
+.rtop { display:flex; align-items:center; justify-content:space-between; height:46px; }
+.updown { display:flex; background:var(--card); border-radius:23px; box-shadow:var(--shadow); }
+.updown button { width:46px; height:46px; display:grid; place-items:center; border-radius:23px; }
+.updown button[disabled] { opacity:.3; }
+.col { flex:1; min-height:0; overflow-y:auto; scrollbar-width:none; padding:14px 0 110px; }
+.col::-webkit-scrollbar { display:none; }
+.card { width:100%; max-width:700px; margin:0 auto; background:var(--card); border-radius:24px; box-shadow:var(--shadow); overflow:hidden; }
+.mhead { display:flex; gap:14px; padding:24px 28px 0; align-items:center; }
+.mhead .meta { flex:1; min-width:0; }
+.mhead .name { font-size:17px; font-weight:600; }
+.mhead .addr { font-size:14px; color:var(--muted); margin-top:2px; }
+.mhead .when { font-size:13.5px; color:var(--muted); align-self:flex-start; margin-top:4px; }
+.mtitle { font-size:25px; font-weight:700; letter-spacing:-.3px; line-height:1.2; padding:16px 28px 0; }
+.mtags { display:flex; justify-content:space-between; align-items:center; padding:12px 28px 0; }
+.htx { display:flex; background:var(--chip-bg); border-radius:15px; padding:3px; }
+.htx button { height:26px; padding:0 12px; border-radius:13px; font-size:12.5px; font-weight:600; color:var(--muted); }
+.htx button.on { background:var(--card); color:var(--ink); box-shadow:0 1px 2px rgba(0,0,0,.06); }
+.hr { height:1px; background:var(--faint); margin-top:16px; }
+.mbody { padding:22px 28px 28px; font-size:16px; line-height:1.55; display:flex; flex-direction:column; gap:14px; }
+.mbody.plain { white-space:pre-wrap; }
+.hero { height:170px; border-radius:18px; background:linear-gradient(135deg,#1f3a2c,#3e7a57); color:#fff; display:flex; flex-direction:column; justify-content:flex-end; padding:20px; }
+.hero b { font-size:22px; } .hero span { opacity:.8; font-size:13.5px; }
+.trip { display:flex; justify-content:space-between; align-items:center; background:var(--bg); border-radius:16px; padding:14px 16px; }
+.trip .t { font-size:22px; font-weight:700; font-variant-numeric:tabular-nums; }
+.trip .p { font-size:13px; color:var(--muted); }
+.photo { height:230px; border-radius:18px; background:linear-gradient(160deg,#dfe7ee,#a9bccb 60%,#7d93a5); position:relative; overflow:hidden; }
+.photo::after { content:""; position:absolute; left:-10%; right:-10%; bottom:-30px; height:90px; background:#f4f6f8; border-radius:50%; }
+.invoice { display:flex; justify-content:space-between; background:var(--bg); border-radius:16px; padding:16px; font-variant-numeric:tabular-nums; }
+.invoice b { font-size:22px; }
+.mbody .sig { color:var(--muted); font-size:14px; border-top:1px solid var(--faint); padding-top:14px; }
+.more-from { text-align:center; margin-top:12px; font-size:14px; color:var(--blue); cursor:pointer; }
+
+.bubbles { max-width:700px; margin:0 auto; display:flex; flex-direction:column; gap:8px; }
+.bubbles .ct { text-align:center; font-size:13px; color:var(--muted); padding:4px 0 10px; }
+.bub { max-width:460px; padding:11px 15px; font-size:16px; line-height:1.4; box-shadow:0 1px 1px rgba(0,0,0,.05); }
+.bub .t { font-size:11.5px; opacity:.55; margin-top:4px; }
+.bub.them { background:var(--card); border-radius:20px 20px 20px 6px; align-self:flex-start; }
+.bub.me { background:var(--blue); color:#fff; border-radius:20px 20px 6px 20px; align-self:flex-end; }
+.bub .ph { height:120px; width:220px; border-radius:14px; margin-top:8px; background:linear-gradient(160deg,#e6d9c8,#c4a983); }
+
+.rbot { position:absolute; left:0; right:0; bottom:28px; display:flex; justify-content:center; padding:0 40px; pointer-events:none; }
+.rbot .in { width:100%; max-width:700px; display:flex; align-items:center; gap:8px; pointer-events:auto; }
+.pills { display:flex; background:var(--card); border-radius:24px; padding:3px 4px; box-shadow:0 1px 2px rgba(0,0,0,.05), 0 8px 24px rgba(0,0,0,.08); }
+.pbtn { width:44px; height:42px; border-radius:21px; display:grid; place-items:center; }
+.pbtn.on { color:var(--amber); }
+.pbtn.on svg { fill:var(--amber); }
+.sepdot { width:5px; height:5px; border-radius:50%; background:var(--faint); flex:none; }
+.morebtn { width:48px; height:48px; border-radius:50%; background:var(--card); display:grid; place-items:center; box-shadow:0 1px 2px rgba(0,0,0,.05), 0 8px 24px rgba(0,0,0,.08); }
+.reply { margin-left:auto; height:48px; padding:0 22px 0 18px; border-radius:24px; background:var(--blue); color:#fff; display:flex; align-items:center; gap:8px; font-weight:600; font-size:16px; }
+.reply svg { width:18px; height:18px; }
+.menu { position:absolute; bottom:86px; width:250px; background:var(--card); border-radius:16px; box-shadow:0 12px 40px rgba(0,0,0,.18); padding:6px; display:none; z-index:20; }
+.menu.show { display:block; }
+.menu div { padding:10px 12px; border-radius:10px; font-size:15px; cursor:pointer; }
+.menu div:active { background:var(--hover); }
+.menu .lab { font-size:12px; color:var(--muted); cursor:default; padding:8px 12px 4px; }
+.menu .red { color:#C83A2E; }
+.menu hr { border:none; height:1px; background:var(--faint); margin:4px 8px; }
+
+/* ---------- sheets ---------- */
+.dim { position:absolute; inset:0; background:rgba(0,0,0,.28); opacity:0; pointer-events:none; transition:opacity .3s; z-index:70; }
+.dim.show { opacity:1; pointer-events:auto; }
+.sheet { position:absolute; left:50%; top:50%; width:600px; max-height:86%; transform:translate(-50%, -46%) scale(.97); opacity:0; pointer-events:none;
+         background:var(--bg); border-radius:28px; box-shadow:0 30px 80px rgba(0,0,0,.3); z-index:80; display:flex; flex-direction:column; overflow:hidden;
+         transition:opacity .3s var(--ease), transform .35s var(--ease); }
+.sheet.show { opacity:1; transform:translate(-50%, -50%) scale(1); pointer-events:auto; }
+.sbar { display:flex; align-items:center; padding:16px 16px 6px; gap:10px; }
+.sbar .ttl { flex:1; text-align:center; font-size:17px; font-weight:600; }
+.sbody { overflow-y:auto; padding:6px 18px 24px; }
+.sec { font-size:13px; font-weight:600; color:var(--muted); padding:18px 10px 8px; text-transform:uppercase; letter-spacing:.04em; }
+.group { background:var(--card); border-radius:20px; box-shadow:var(--shadow); overflow:hidden; }
+.cell { display:flex; align-items:center; gap:14px; padding:13px 18px; font-size:16px; }
+.cell + .cell { border-top:1px solid var(--faint); }
+.cell .t { flex:1; }
+.cell .t .d { font-size:13px; color:var(--muted); margin-top:1px; }
+.cell.sub { padding-left:40px; }
+.cell .act { color:var(--blue); font-weight:500; cursor:pointer; }
+.sw { width:51px; height:31px; border-radius:16px; background:#E3E3E6; position:relative; transition:background .2s; flex:none; cursor:pointer; }
+.sw::after { content:""; position:absolute; top:2px; left:2px; width:27px; height:27px; border-radius:50%; background:#fff; box-shadow:0 2px 4px rgba(0,0,0,.2); transition:transform .2s var(--ease); }
+.sw.on { background:var(--pill); }
+.sw.on::after { transform:translateX(20px); }
+.ver { text-align:center; font-size:13px; color:var(--muted); padding-top:20px; }
+.field { display:flex; gap:10px; align-items:center; padding:14px 18px; font-size:16px; border-bottom:1px solid var(--faint); }
+.field span { color:var(--muted); width:64px; }
+.field input { flex:1; }
+.sheet textarea { width:100%; min-height:280px; padding:16px 18px; font-size:16px; line-height:1.5; resize:none; }
+.send { height:40px; padding:0 18px; border-radius:20px; background:var(--blue); color:#fff; font-weight:600; }
+
+.toast { position:absolute; left:50%; bottom:96px; transform:translate(-50%, 16px); background:var(--pill); color:#fff; border-radius:22px;
+         padding:12px 14px 12px 18px; display:flex; gap:16px; align-items:center; font-size:14.5px; opacity:0; transition:opacity .2s, transform .25s var(--ease);
+         z-index:90; white-space:nowrap; pointer-events:none; box-shadow:0 10px 30px rgba(0,0,0,.25); }
+.toast.show { opacity:1; transform:translate(-50%, 0); pointer-events:auto; }
+.toast button { color:#FFB59F; font-weight:600; }
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></symbol>
+  <symbol id="search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></symbol>
+  <symbol id="compose" viewBox="0 0 24 24"><path d="M12 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-6"/><path d="M17.5 3.5a2.1 2.1 0 0 1 3 3L12 15l-4 1 1-4z"/></symbol>
+  <symbol id="clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></symbol>
+  <symbol id="people" viewBox="0 0 24 24"><path d="M6 4h12v16l-6-4-6 4z"/></symbol>
+  <symbol id="card" viewBox="0 0 24 24"><rect x="3" y="5.5" width="18" height="13" rx="2.5"/><path d="M3 10h18M7 15h3"/></symbol>
+  <symbol id="doc" viewBox="0 0 24 24"><rect x="5" y="3.5" width="14" height="17" rx="2.5"/><path d="M9 8.5h6M9 12h6M9 15.5h4"/></symbol>
+  <symbol id="star" viewBox="0 0 24 24"><path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8L3.5 9.7l5.9-.9z"/></symbol>
+  <symbol id="archive" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="5" rx="1.5"/><path d="M5 9v9a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V9M10 13h4"/></symbol>
+  <symbol id="spam" viewBox="0 0 24 24"><path d="M7.9 3h8.2L21 7.9v8.2L16.1 21H7.9L3 16.1V7.9z"/><path d="M12 8v4.5M12 16h.01"/></symbol>
+  <symbol id="readic" viewBox="0 0 24 24"><path d="M3 10.5L12 4l9 6.5V19a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 19z"/><path d="M3.5 11l8.5 5.5 8.5-5.5"/></symbol>
+  <symbol id="env" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M3.5 6.5l8.5 6 8.5-6"/></symbol>
+  <symbol id="back" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></symbol>
+  <symbol id="more" viewBox="0 0 24 24"><circle cx="5.5" cy="12" r="1.3" fill="currentColor"/><circle cx="12" cy="12" r="1.3" fill="currentColor"/><circle cx="18.5" cy="12" r="1.3" fill="currentColor"/></symbol>
+  <symbol id="reply" viewBox="0 0 24 24"><path d="M9 7L4 12l5 5"/><path d="M4 12h10a6 6 0 0 1 6 6v1"/></symbol>
+  <symbol id="x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+  <symbol id="clip" viewBox="0 0 24 24"><path d="M20 11.5l-8.2 8.2a5 5 0 0 1-7.1-7.1l8.5-8.5a3.4 3.4 0 0 1 4.8 4.8l-8.4 8.4a1.7 1.7 0 0 1-2.4-2.4L15 7.1"/></symbol>
+  <symbol id="send" viewBox="0 0 24 24"><path d="M21 3L10 14M21 3l-7 18-4-7-7-4z"/></symbol>
+  <symbol id="up" viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></symbol>
+  <symbol id="down" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></symbol>
+  <symbol id="chev" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></symbol>
+  <symbol id="check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></symbol>
+  <symbol id="person" viewBox="0 0 24 24"><circle cx="12" cy="8.5" r="3.8"/><path d="M4.5 20c1.4-3.6 4.2-5.3 7.5-5.3s6.1 1.7 7.5 5.3"/></symbol>
+  <symbol id="pen" viewBox="0 0 24 24"><path d="M3 17c3-1 4-6 7-6s1 6 4 6 3-3 4-3 2 2 3 2"/></symbol>
+  <symbol id="sync" viewBox="0 0 24 24"><path d="M20 11a8 8 0 0 0-14.6-4.5M4 13a8 8 0 0 0 14.6 4.5"/><path d="M5 3v4h4M19 21v-4h-4"/></symbol>
+  <symbol id="cloud" viewBox="0 0 24 24"><path d="M7 18h10.5a4 4 0 0 0 .5-8 6 6 0 0 0-11.6 1.5A3.3 3.3 0 0 0 7 18z"/></symbol>
+  <symbol id="sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M4.6 4.6l1.4 1.4M18 18l1.4 1.4M2.5 12h2M19.5 12h2M4.6 19.4L6 18M18 6l1.4-1.4"/></symbol>
+  <symbol id="moon" viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/></symbol><symbol id="auto" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 3.5v17a8.5 8.5 0 0 0 0-17z" fill="currentColor"/></symbol>
+  <symbol id="bell" viewBox="0 0 24 24"><path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15z"/><path d="M10 20.5a2 2 0 0 0 4 0"/></symbol>
+  <symbol id="todo" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="4"/><path d="M8.5 12l2.5 2.5 4.5-5"/></symbol>
+  <symbol id="block" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M6 6l12 12"/></symbol>
+  <symbol id="hist" viewBox="0 0 24 24"><path d="M3.5 12a8.5 8.5 0 1 0 2.5-6L3.5 8.5"/><path d="M3.5 4v4.5H8M12 8v4l3 2"/></symbol>
+  <symbol id="tray" viewBox="0 0 24 24"><path d="M4 13l2.5-7.5h11L20 13v5a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z"/><path d="M4 13h4.5l1.5 2.5h4l1.5-2.5H20"/></symbol>
+  <symbol id="bubble" viewBox="0 0 24 24"><path d="M5 4h14a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-8l-5 4v-4H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z"/></symbol>
+</svg>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="mailic" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="M4 7l8 6 8-6"/></symbol>
+  <symbol id="lines" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></symbol>
+</svg>
+
+<div class="top">
+  <h1>MailChat · prototype iPad</h1>
+  <div class="seg" id="orient"><button data-o="land" class="on">Paysage</button><button data-o="port">Portrait</button></div>
+  <div class="hint">Comme l'app Mac : la liste prend tout l'écran, un mail s'ouvre en colonne au centre. ↑ ↓ au clavier : mail suivant / précédent. Échap : retour à la liste.</div>
+</div>
+<div class="stage" id="stage">
+  <div class="ipad land" id="ipad">
+    <div class="status"><span>9:41  Thu 17 Dec</span><span class="r">
+      <svg width="16" height="12" viewBox="0 0 16 12" fill="currentColor"><path d="M8 2.2c2.3 0 4.4.9 6 2.4l1.2-1.3A10.4 10.4 0 0 0 8 .4 10.4 10.4 0 0 0 .8 3.3L2 4.6a8.6 8.6 0 0 1 6-2.4zm0 3.6c1.3 0 2.5.5 3.4 1.3l1.2-1.3A6.8 6.8 0 0 0 8 4a6.8 6.8 0 0 0-4.6 1.8l1.2 1.3c.9-.8 2.1-1.3 3.4-1.3zM8 9.4l2.2-2.3a3.2 3.2 0 0 0-4.4 0z"/></svg>
+      <span class="batt"></span></span></div>
+    <div class="screen">
+      <div class="page home" id="home"></div>
+      <div class="page reader away" id="reader"></div>
+    </div>
+    <div class="dim" id="dim"></div>
+    <div class="sheet" id="sheet"></div>
+    <div class="toast" id="toast"><span id="toastTxt"></span><button id="toastUndo">Undo</button></div>
+    <div class="homebar"></div>
+  </div>
+</div>
+
+<script>
+const ACCTS = { t:{ email:'julien@terraz.org', color:'#E08A3A' }, g:{ email:'julien@targz.fr', color:'#2F6FEB' } };
+const CATS = { people:'People', orders:'Orders', others:'Others' };
+const LOGOS = { 'SNCF Connect':['S','#8C1D6B'], 'Amazon.fr':['a','#FF9900'], 'Chronopost':['C','#1B4F9C'], 'Infomaniak':['i','#0098FF'], 'Le Monde':['M','#111'],
+  'GitHub':['G','#111'], 'The Rundown AI':['R','#111'], 'Pinterest Business':['P','#E60023'] };
+let M = [
+  { id:1, cat:'people', acct:'g', today:1, who:'Claire Martin', addr:'claire.martin@gmail.com', subj:'Re: dîner samedi ?', prev:'Parfait pour 20h, je réserve chez Paul.', when:'9:31', unread:1,
+    thread:[ ['them','Salut ! On se fait un dîner samedi avec les Bernard ?','Tue 18:02'], ['me','Avec plaisir ! 20h, ça vous va ?','Tue 19:40'], ['them','Parfait pour 20h, je réserve chez Paul. Tu peux venir avec les enfants si tu veux, il y a de la place 🙂','9:31'] ] },
+  { id:2, cat:'people', acct:'t', today:1, who:'Thomas Bernard', addr:'thomas.b@targz.fr', subj:'Photos du week-end', prev:'Je t\'envoie le lien vers l\'album.', when:'8:47', unread:1,
+    thread:[ ['them','Voilà les photos du week-end, il y en a une centaine.','Sun 21:14', 1], ['me','Génial merci ! Tu peux m\'envoyer les originaux ?','Mon 8:20'], ['them','Je t\'envoie le lien vers l\'album en pleine résolution ce soir.','8:47'] ] },
+  { id:3, cat:'people', acct:'t', today:1, who:'Aurélie Terraz', addr:'aurelie@terraz.org', subj:'Devis N° 32372 du 23/11/2026', prev:'Voici le devis pour la cuisine, à valider avant vendredi.', when:'8:02', unread:1,
+    body:`<p>Coucou,</p><p>Voici le devis pour la cuisine. Il faut le valider avant vendredi pour garder la date de pose.</p><div class="invoice"><span style="color:var(--muted)">Devis N° 32372</span><b>4 860,00 €</b></div><p>Bisous,<br>Aurélie</p>` },
+  { id:4, cat:'people', acct:'t', who:'Marc Dubois', addr:'marc.dubois@razorfish.com', subj:'Projet Nismo — on cale jeudi ?', prev:'Jeudi 14h ça marche pour moi.', when:'Yesterday', unread:0,
+    thread:[ ['them','On cale la revue Nismo jeudi ?','Mon 10:12'], ['me','Jeudi 14h ?','Mon 10:30'], ['them','Jeudi 14h ça marche pour moi. Je réserve la salle.','Yesterday'] ] },
+  { id:5, cat:'people', acct:'g', who:'Sophie Laurent', addr:'sophie.laurent@free.fr', subj:'Merci pour hier soir !', prev:'C\'était super, on remet ça en janvier ?', when:'Yesterday', unread:0, starred:1,
+    body:`<p>Merci pour hier soir, c'était super !</p><p>On remet ça en janvier ? Je m'occupe du dessert cette fois.</p><p>Sophie</p>` },
+  { id:6, cat:'people', acct:'g', who:'Papa', addr:'jp.terraz@orange.fr', subj:'Le jardin sous la neige', prev:'Regarde ce matin, tout est blanc.', when:'Mon', unread:0,
+    body:`<p>Regarde ce matin, tout est blanc !</p><div class="photo"></div><p>On vous attend pour Noël. Papa</p>` },
+  { id:7, cat:'orders', acct:'t', today:1, who:'SNCF Connect', addr:'noreply@sncf-connect.com', subj:'Votre billet Lyon – Paris est prêt', prev:'Vendredi 19 décembre · 07:04 → 09:00', when:'9:12', unread:1,
+    body:`<div class="hero"><span>Vendredi 19 décembre</span><b>Bon voyage, Julien</b></div><div class="trip"><div><div class="t">07:04</div><div class="p">Lyon Part-Dieu</div></div><svg class="ic" style="color:var(--muted)"><use href="#chev"/></svg><div style="text-align:right"><div class="t">09:00</div><div class="p">Paris Gare de Lyon</div></div></div><p>Voiture 14, place 82. Votre e-billet est dans l'app SNCF Connect.</p><div class="sig">SNCF Connect · Service client</div>` },
+  { id:8, cat:'orders', acct:'g', today:1, who:'Amazon.fr', addr:'livraison@amazon.fr', subj:'Votre colis a été livré', prev:'Livré dans votre boîte aux lettres à 8:54.', when:'9:05', unread:1,
+    body:`<p>Bonjour Julien,</p><p>Votre colis a été livré dans votre boîte aux lettres à 8:54.</p><div class="invoice"><span style="color:var(--muted)">Commande 405-2231</span><b>Livré</b></div>` },
+  { id:9, cat:'orders', acct:'t', who:'Chronopost', addr:'suivi@chronopost.fr', subj:'Votre colis arrive demain', prev:'Livraison prévue entre 9h et 13h.', when:'8:30', n:2, unread:0,
+    body:`<p>Votre colis arrive demain, entre 9h et 13h.</p><p>Vous pouvez choisir un point relais depuis votre espace.</p>` },
+  { id:10, cat:'orders', acct:'g', who:'Infomaniak', addr:'billing@infomaniak.com', subj:'Votre facture de décembre', prev:'Facture n°2026-1217 · 5,75 €', when:'Yesterday', unread:0,
+    body:`<p>Bonjour,</p><p>Votre facture de décembre est disponible.</p><div class="invoice"><span style="color:var(--muted)">Facture 2026-1217</span><b>5,75 €</b></div>` },
+  { id:11, cat:'others', acct:'t', today:1, who:'Le Monde', addr:'newsletter@lemonde.fr', subj:'La matinale du 17 décembre', prev:'Les informations à retenir ce matin.', when:'7:00', unread:1,
+    body:`<p><b>La matinale</b></p><p>Les informations à retenir ce matin, sélectionnées par la rédaction.</p>` },
+  { id:12, cat:'others', acct:'t', who:'GitHub', addr:'notifications@github.com', subj:'[TarGz/mailchat] Run failed: Release – v0.20.0', prev:'No runner was available for macos-latest.', when:'Yesterday', unread:0,
+    body:`<p><b>Run failed</b> for Release – v0.20.0.</p><p>No runner was available for macos-latest.</p>` },
+  { id:13, cat:'others', acct:'t', who:'The Rundown AI', addr:'news@therundown.ai', subj:'Four states sue AI labs over safety risks', prev:'PLUS: write emails that sound like you.', when:'Mon', unread:0,
+    body:`<p>Four states sue AI labs over safety risks.</p>` },
+  { id:14, cat:'others', acct:'g', who:'Pinterest Business', addr:'business@pinterest.com', subj:'Et si vous mesuriez vos campagnes autrement', prev:'Bilan de fin d\'année : cap sur la performance.', when:'Sun', unread:0,
+    body:`<p>Bilan de fin d'année : cap sur la performance.</p>` },
+];
+const byId = id => M.find(m => m.id === id);
+const live = m => !m.archived && !m.spam;
+const S = { tab:'today', open:null, fold:false, unreadOnly:false, plain:false, bubbles:true, orient:'land', q:'', notif:{ on:true, people:true, orders:false, others:false } };
+
+const $ = (s, r = document) => r.querySelector(s);
+const ic = id => `<svg class="ic"><use href="#${id}"/></svg>`;
+const hue = n => { let h = 5381; for (const c of n.toLowerCase()) h = (h * 33 + c.codePointAt(0)) | 0; return ((h % 360) + 360) % 360; };
+const esc = s => s.replace(/[&<>"]/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;' }[c]));
+const av = (m, cls = '') => { const l = LOGOS[m.who];
+  return l ? `<div class="av logo ${cls}" style="color:${l[1]}">${l[0]}</div>` : `<div class="av ${cls}" style="background:hsl(${hue(m.who)} 40% 58%)">${esc(m.who[0])}</div>`; };
+
+const TABS = [ ['today','Today','clock'], ['people','People','people'], ['orders','Orders','card'], ['others','Others','doc'], ['starred','Starred','star'] ];
+const inTab = (m, t) => t === 'today' ? m.today : t === 'starred' ? m.starred : m.cat === t;
+const matches = m => !S.q || (m.who + ' ' + m.subj + ' ' + m.prev).toLowerCase().includes(S.q.toLowerCase());
+const listed = () => M.filter(m => live(m) && inTab(m, S.tab) && matches(m));
+const order = () => { const l = listed(); return [...l.filter(m => m.unread), ...(S.unreadOnly ? [] : l.filter(m => !m.unread))].map(m => m.id); };
+
+function rowHTML(m) {
+  return `<div class="mail ${m.unread ? 'unread' : 'read'}" data-id="${m.id}"><span class="bar" style="background:${ACCTS[m.acct].color}"></span>
+    <div class="dot">${m.unread ? '<i></i>' : ''}</div>${av(m)}
+    <div class="sender">${esc(m.who)}${m.thread ? ` <span style="color:var(--muted);font-weight:400">${m.thread.length}</span>` : ''}</div>
+    <div class="text"><span class="subj">${esc(m.subj)}</span><span class="snip">${esc(m.prev)}</span></div>
+    <span class="time">${m.starred ? ic('star') : ''}${m.when}</span><span class="chip ${m.cat}">${CATS[m.cat]}</span></div>`;
+}
+
+function renderHome() {
+  const l = listed(), unread = l.filter(m => m.unread), read = l.filter(m => !m.unread);
+  const count = k => M.filter(m => live(m) && inTab(m, k) && m.unread).length;
+  const keepFocus = document.activeElement && document.activeElement.id === 'q';
+  $('#home').innerHTML = `
+    <div class="tbar">
+      <div class="mailbox">All Inboxes <span class="chev">${ic('down')}</span></div>
+      <label class="search">${ic('search')}<input id="q" placeholder="Search mail, or ask a question" value="${esc(S.q)}"><span class="kbd">⌘K</span></label>
+      <button class="iconbtn" data-act="settings" title="Settings">${ic('gear')}</button>
+      <button class="compose" data-act="compose">${ic('compose')} Compose</button>
+    </div>
+    <div class="row2">
+      <div class="tabs">${TABS.map(([k, n, i]) => `<button class="tab ${S.tab === k ? 'sel' : ''}" data-tab="${k}">${ic(i)}<span class="lbl">${n}</span>${count(k) ? `<span class="n">${count(k)}</span>` : ''}</button>`).join('')}</div>
+      <div class="tools">
+        <button class="tool ${S.unreadOnly ? 'on' : ''}" data-act="unreadonly" title="Show unread mail only">${ic('mailic')}</button>
+        <button class="tool" data-act="allread" title="Mark all as read">${ic('check')}</button>
+        <div class="sync"><i></i><span>Synced 9:39</span></div>
+        <button class="tool" data-act="refresh" title="Refresh">${ic('sync')}</button>
+      </div>
+    </div>
+    <div class="scroll">
+      ${unread.length ? `<div class="list">${unread.map(rowHTML).join('')}</div>` : `<div class="list"><div class="nothing">Nothing new here</div></div>`}
+      ${read.length && !S.unreadOnly ? `<div class="folded ${S.fold ? 'open' : ''}" data-act="fold">${ic('check')}<b>Already read</b> ${esc(read[0].who)}${read.length > 1 ? ' and others' : ''} · ${read.length} message${read.length > 1 ? 's' : ''}<span class="ar">${ic('down')}</span></div>
+        ${S.fold ? `<div class="list" style="margin-top:10px">${read.map(rowHTML).join('')}</div>` : ''}` : ''}
+    </div>`;
+  const q = $('#q');
+  q.oninput = () => { S.q = q.value; renderHome(); };
+  if (keepFocus) { q.focus(); q.setSelectionRange(q.value.length, q.value.length); }
+}
+
+const plainOf = html => html.replace(/<br\s*\/?>/g, '\n').replace(/<\/(p|div)>/g, '\n\n').replace(/<[^>]+>/g, '').replace(/\n{3,}/g, '\n\n').trim();
+
+function renderReader() {
+  const m = byId(S.open); if (!m) return;
+  const ids = order(), p = ids.indexOf(m.id);
+  const top = `<div class="rtop"><button class="iconbtn" data-act="back" title="Back to list">${ic('back')}</button>
+    <div class="updown"><button data-act="prev" ${p > 0 ? '' : 'disabled'} title="Previous message">${ic('up')}</button><button data-act="next" ${p < ids.length - 1 ? '' : 'disabled'} title="Next message">${ic('down')}</button></div></div>`;
+  let col;
+  if (m.thread && S.bubbles) {
+    col = `<div class="bubbles"><div class="ct">${esc(m.subj)} · ${m.thread.length} messages with ${esc(m.who)}</div>
+      ${m.thread.map(([w, t, when, ph]) => `<div class="bub ${w}">${esc(t)}${ph ? '<div class="ph"></div>' : ''}<div class="t">${when}</div></div>`).join('')}</div>`;
+  } else {
+    const html = m.body || m.thread.map(([w, t]) => `<p>${esc(t)}</p>`).slice(-1).join('');
+    col = `<div class="card">
+      <div class="mhead">${av(m, 'lg')}<div class="meta"><div class="name">${esc(m.who)}</div><div class="addr">${m.addr} → ${ACCTS[m.acct].email}</div></div><div class="when">${m.when}</div></div>
+      <div class="mtitle">${esc(m.subj)}</div>
+      <div class="mtags"><span class="chip ${m.cat}" style="display:inline-block">${CATS[m.cat]}</span>
+        <div class="htx"><button class="${S.plain ? '' : 'on'}" data-act="html">HTML</button><button class="${S.plain ? 'on' : ''}" data-act="text">Text</button></div></div>
+      <div class="hr"></div>${S.plain ? `<div class="mbody plain">${esc(plainOf(html))}</div>` : `<div class="mbody">${html}</div>`}</div>
+      ${m.thread ? `<div class="more-from" data-act="bubbles">${m.thread.length - 1} other messages with ${esc(m.who)}</div>` : ''}`;
+  }
+  $('#reader').innerHTML = top + `<div class="col">${col}</div>
+    <div class="rbot"><div class="in">
+      <div class="pills">
+        <button class="pbtn" data-act="archive" title="Archive (A)">${ic('archive')}</button>
+        <button class="pbtn ${m.starred ? 'on' : ''}" data-act="star" title="Star">${ic('star')}</button>
+        <button class="pbtn" data-act="todo" title="Add to todo (T)">${ic('todo')}</button>
+        <button class="pbtn" data-act="snooze" title="Snooze">${ic('clock')}</button>
+        <button class="pbtn" data-act="spam" title="Mark as spam (S)">${ic('spam')}</button>
+      </div>
+      <span class="sepdot"></span>
+      <button class="morebtn" data-act="more">${ic('more')}</button>
+      <button class="reply" data-act="reply">${ic('reply')} Reply</button>
+    </div></div>
+    <div class="menu" id="menu" style="left:calc(50% - 350px + ${S.orient === 'land' ? 250 : 240}px)">
+      <div data-act="toggleread">${m.unread ? 'Mark as read' : 'Mark as unread'}</div>
+      <div data-act="spam">Mark as spam</div>
+      ${m.thread ? `<div data-act="bubbles">${S.bubbles ? 'Show as a mail' : 'Show as a chat'}</div>` : ''}
+      <hr><div class="lab">Wrong category? Move to</div>
+      ${Object.keys(CATS).filter(k => k !== m.cat).map(k => `<div data-move="${k}">${CATS[k]}</div>`).join('')}
+      <hr><div class="red" data-act="block">Block sender…</div><div class="red" data-act="delete">Delete</div>
+    </div>`;
+}
+
+function show(page) {
+  $('#home').classList.toggle('away', page !== 'home');
+  $('#reader').classList.toggle('away', page !== 'reader');
+}
+function open(id) { S.open = id; const m = byId(id); m.unread = 0; S.bubbles = true; renderReader(); show('reader'); $('.col').scrollTop = 0; }
+function back() { S.open = null; renderHome(); show('home'); }
+function step(d) { const ids = order(), p = ids.indexOf(S.open), n = ids[p + d]; if (n != null) open(n); }
+
+let toastT, undoFn = null;
+function toast(t, undo) {
+  $('#toastTxt').textContent = t; undoFn = undo || null;
+  $('#toastUndo').style.display = undo ? '' : 'none';
+  $('#toast').classList.add('show'); clearTimeout(toastT); toastT = setTimeout(() => $('#toast').classList.remove('show'), 2600);
+}
+$('#toastUndo').onclick = () => { if (undoFn) undoFn(); $('#toast').classList.remove('show'); };
+
+function move(kind) {
+  const m = byId(S.open); if (!m) return;
+  const ids = order(), p = ids.indexOf(m.id), next = ids[p + 1] ?? ids[p - 1];
+  m[kind] = 1;
+  if (next != null) open(next); else back();
+  toast(kind === 'archived' ? 'Archived' : kind === 'spam' ? 'Marked as spam' : 'Deleted', () => { m[kind] = 0; open(m.id); });
+}
+
+/* ---------- sheets ---------- */
+function sheet(html) { $('#sheet').innerHTML = html; $('#sheet').classList.add('show'); $('#dim').classList.add('show'); }
+function closeSheet() { $('#sheet').classList.remove('show'); $('#dim').classList.remove('show'); }
+$('#dim').onclick = closeSheet;
+
+function settings() {
+  const n = S.notif, sw = (k, on) => `<span class="sw ${on ? 'on' : ''}" data-sw="${k}"></span>`;
+  const kinds = Object.keys(CATS).filter(k => n[k]).map(k => CATS[k]).join(', ') || 'No kind of mail chosen';
+  sheet(`<div class="sbar"><span style="width:46px"></span><span class="ttl">Settings</span><button class="iconbtn" data-act="close">${ic('x')}</button></div>
+    <div class="sbody">
+      <div class="sec">Accounts</div>
+      <div class="group">
+        <div class="cell"><span class="av" style="background:${ACCTS.g.color}">J</span><span class="t">julien@targz.fr<div class="d">IMAP mail.infomaniak.com</div></span></div>
+        <div class="cell"><span class="av" style="background:${ACCTS.t.color}">J</span><span class="t">julien@terraz.org<div class="d">IMAP mail.infomaniak.com</div></span></div>
+      </div>
+      <div class="sec">This iPad</div>
+      <div class="group">
+        <div class="cell"><span class="t">New mail notifications<div class="d">${kinds}</div></span>${sw('on', n.on)}</div>
+        ${n.on ? Object.keys(CATS).map(k => `<div class="cell sub"><span class="t">${CATS[k]}</span>${sw(k, n[k])}</div>`).join('') + `<div class="cell"><span class="t act" data-act="test">Send Test Notification</span></div>` : ''}
+      </div>
+      <div class="ver">MailChat 0.1.0 (17)</div>
+    </div>`);
+}
+
+function compose(to = '', subj = '') {
+  sheet(`<div class="sbar"><button class="iconbtn" data-act="close">${ic('x')}</button><span class="ttl">New Message</span><button class="send" data-act="sendmail">Send</button></div>
+    <div class="sbody" style="padding:0 18px 20px"><div class="group">
+      <div class="field"><span>To</span><input value="${esc(to)}" placeholder="Name or address"></div>
+      <div class="field"><span>From</span><input value="julien@terraz.org"></div>
+      <div class="field"><span>Subject</span><input value="${esc(subj)}"></div>
+      <textarea placeholder="Write your message"></textarea></div></div>`);
+}
+
+/* ---------- clicks and keys ---------- */
+document.addEventListener('click', e => {
+  const menu = $('#menu');
+  if (menu && !e.target.closest('#menu') && !e.target.closest('[data-act="more"]')) menu.classList.remove('show');
+  const row = e.target.closest('.mail'); if (row) return open(+row.dataset.id);
+  const tab = e.target.closest('[data-tab]'); if (tab) { S.tab = tab.dataset.tab; S.fold = false; return renderHome(); }
+  const sw = e.target.closest('[data-sw]'); if (sw) { const k = sw.dataset.sw; S.notif[k] = !S.notif[k]; return settings(); }
+  const mv = e.target.closest('[data-move]'); if (mv) { const m = byId(S.open); const was = m.cat; m.cat = mv.dataset.move; renderReader(); return toast(`Moved to ${CATS[m.cat]}`, () => { m.cat = was; renderReader(); }); }
+  const o = e.target.closest('[data-o]'); if (o) { S.orient = o.dataset.o; document.querySelectorAll('#orient button').forEach(b => b.classList.toggle('on', b === o)); $('#ipad').className = 'ipad ' + S.orient; if (S.open) renderReader(); return fit(); }
+  const a = e.target.closest('[data-act]'); if (!a) return;
+  const m = byId(S.open);
+  switch (a.dataset.act) {
+    case 'fold': S.fold = !S.fold; renderHome(); break;
+    case 'unreadonly': S.unreadOnly = !S.unreadOnly; renderHome(); break;
+    case 'allread': { const was = listed().filter(x => x.unread); was.forEach(x => x.unread = 0); renderHome(); toast(was.length ? `${was.length} marked as read` : 'Everything is already read', was.length ? () => { was.forEach(x => x.unread = 1); renderHome(); } : null); break; }
+    case 'refresh': toast('Synced 9:41'); break;
+    case 'back': back(); break;
+    case 'prev': step(-1); break;
+    case 'next': step(1); break;
+    case 'html': S.plain = false; renderReader(); break;
+    case 'text': S.plain = true; renderReader(); break;
+    case 'bubbles': S.bubbles = !S.bubbles; renderReader(); break;
+    case 'archive': move('archived'); break;
+    case 'spam': move('spam'); break;
+    case 'delete': move('deleted'); break;
+    case 'star': m.starred = !m.starred; renderReader(); break;
+    case 'todo': toast('Added to OpenTodo'); break;
+    case 'snooze': toast('Snoozed until tomorrow 9:00'); break;
+    case 'toggleread': m.unread = m.unread ? 0 : 1; renderReader(); toast(m.unread ? 'Marked as unread' : 'Marked as read'); break;
+    case 'block': toast(`${m.addr} blocked`); break;
+    case 'more': $('#menu').classList.toggle('show'); break;
+    case 'reply': compose(m.addr, 'Re: ' + m.subj); break;
+    case 'compose': compose(); break;
+    case 'settings': settings(); break;
+    case 'test': toast('Test sent. It arrives in a few seconds.'); break;
+    case 'sendmail': closeSheet(); toast('Sent from julien@terraz.org'); break;
+    case 'close': closeSheet(); break;
+  }
+});
+document.addEventListener('keydown', e => {
+  if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') { if (e.key === 'Escape') e.target.blur(); return; }
+  if (e.key === 'Escape') { if ($('#sheet').classList.contains('show')) closeSheet(); else if (S.open) back(); return; }
+  if (S.open) {
+    if (e.key === 'ArrowDown') { e.preventDefault(); step(1); }
+    if (e.key === 'ArrowUp') { e.preventDefault(); step(-1); }
+    if (e.key === 'a') move('archived');
+    if (e.key === 's') move('spam');
+    if (e.key === 'r') compose(byId(S.open).addr, 'Re: ' + byId(S.open).subj);
+  } else if (e.key === 'Enter' || e.key === 'ArrowDown') { const f = order()[0]; if (f != null) open(f); }
+});
+
+/* The iPad scales to fit the window, in both orientations. */
+function fit() {
+  const st = $('#stage'), w = S.orient === 'land' ? 1194 : 834, h = S.orient === 'land' ? 834 : 1194;
+  const k = Math.min((st.clientWidth - 60) / w, (st.clientHeight - 60) / h, 1);
+  $('#ipad').style.transform = `scale(${k})`;
+}
+addEventListener('resize', fit);
+renderHome(); fit();
+</script>
+</body>
+</html>

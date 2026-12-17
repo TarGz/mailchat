@@ -66,12 +66,19 @@ extension String {
             s = s.replacingOccurrences(of: re, with: "", options: .regularExpression)
         }
         s = s.replacingOccurrences(of: "(?i)<br\\s*/?>", with: "\n", options: .regularExpression)
-        s = s.replacingOccurrences(of: "(?i)</(p|div|tr|li|h[1-6]|table|blockquote)>", with: "\n", options: .regularExpression)
+        // Every block, and every table cell, is a paragraph with an empty line around it: newsletters
+        // are built of tables, and gluing their cells gives "accountIf this was you". `tidy` then
+        // keeps one empty line at most.
+        s = s.replacingOccurrences(of: "(?i)</?(p|div|tr|td|th|li|ul|ol|h[1-6]|table|tbody|blockquote|section|article|header|footer|center)(\\s[^>]*)?>", with: "\n\n", options: .regularExpression)
         s = s.replacingOccurrences(of: "(?i)<a\\s[^>]*href=\"(https?://[^\"]+)\"[^>]*>(.*?)</a>", with: "$2<$1>", options: .regularExpression)
         s = s.replacingOccurrences(of: "<(?!https?://)[^>]*>", with: "", options: .regularExpression)
         let entities = ["&nbsp;": " ", "&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": "\"", "&#39;": "'", "&apos;": "'", "&rsquo;": "’", "&eacute;": "é", "&egrave;": "è", "&agrave;": "à", "&ccedil;": "ç", "&euro;": "€", "&zwnj;": "", "&#8203;": ""]
         for (k, v) in entities { s = s.replacingOccurrences(of: k, with: v) }
-        return s
+        // Numeric entities such as &#8217; or &#x2019;.
+        return s.replacing(/&#(x?)([0-9a-fA-F]+);/) { m in
+            guard let n = UInt32(m.output.2, radix: m.output.1.isEmpty ? 10 : 16), let c = Unicode.Scalar(n) else { return String(m.output.0) }
+            return String(Character(c))
+        }
     }
 
     /// Mail text without its empty space: lines made only of spaces (or invisible characters)

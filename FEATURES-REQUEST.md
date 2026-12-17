@@ -12,6 +12,9 @@ This file tracks feature requests in the repo. Keep it up to date so any agent w
 
 ## Open
 
+### Version iPad de l'app
+Aujourd'hui iPhone seulement. Ajouter l'iPad au projet, puis une mise en page iPad : liste à gauche, mail à droite.
+
 ### iPhone : toucher une notification ouvre le mail
 Pas seulement l'app. Le serveur envoie déjà l'id du mail dans la notification (`message`).
 
