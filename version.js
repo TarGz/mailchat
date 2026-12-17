@@ -1,8 +1,21 @@
 // MailChat version. Must match `version` in app/Cargo.toml, which the binary reads.
 // Every commit bumps both together and adds an entry at the top of CHANGELOG.
-const VERSION = "0.18.0";
+const VERSION = "0.19.0";
 
 const CHANGELOG = [
+  {
+    version: "0.19.0",
+    date: "2026-12-17",
+    changes: [
+      "Drafts: menu → Drafts (⌥⌘4) shows each account's Drafts folder; click a draft to carry on writing it",
+      "Save draft (⌘S) in the editor saves to the server's Drafts folder, even with no recipient yet; sending or discarding a draft removes it",
+      "The window buttons sit in a rounded tab that slides out of the top-left corner when the pointer comes near",
+      "Editor top bar: buttons on one line, lower, further from the window buttons",
+      "Settings redrawn: wider sidebar, large page titles, rounder cards with hairlines between rows, new bell, hand and signature icons",
+      "Settings → Signatures: its own page; Edit opens an editor with four styles (Simple, Business, Creator, Custom), fields and the mail as sent",
+      "A social profile link from any platform shows only @name in the signature",
+    ],
+  },
   {
     version: "0.18.0",
     date: "2026-12-16",

@@ -433,6 +433,7 @@ impl App {
                         Folder::Inbox if m.snoozed_until.is_some() => View::Snoozed,
                         Folder::Inbox => View::Bucket(m.bucket),
                         Folder::Sent => View::Sent,
+                        Folder::Drafts => View::Drafts,
                         Folder::Archive => View::Archive,
                         Folder::Spam => View::Spam,
                         Folder::Trash => View::Trash,

@@ -39,6 +39,9 @@ pub enum Icon {
     ArchiveX,
     Gear,
     Search,
+    Bell,
+    Hand,
+    Signature,
 }
 
 fn arc(c: Pos2, r: f32, a0: f32, a1: f32) -> Vec<Pos2> {
@@ -302,6 +305,49 @@ pub fn draw(p: &Painter, r: Rect, icon: Icon, c: Color32) {
             }
             p.add(Shape::closed_line(pts, s));
             p.circle_stroke(m, h * 0.3, s);
+        }
+        Icon::Bell => {
+            // A bell: a dome on a flared rim, and the clapper under it.
+            let mut pts = Vec::new();
+            for i in 0..=12 {
+                let a = std::f32::consts::PI * i as f32 / 12.0;
+                pts.push(m + vec2(-a.cos() * h * 0.5, -h * 0.25 - a.sin() * h * 0.5));
+            }
+            let mut body = vec![m + vec2(-h * 0.72, h * 0.45), m + vec2(-h * 0.5, h * 0.15)];
+            body.extend(pts);
+            body.push(m + vec2(h * 0.5, h * 0.15));
+            body.push(m + vec2(h * 0.72, h * 0.45));
+            p.add(Shape::closed_line(body, s));
+            p.circle_stroke(m + vec2(0.0, h * 0.68), h * 0.14, s);
+        }
+        Icon::Hand => {
+            // An open hand: four fingers, the thumb, the palm.
+            let base = m.y + h * 0.1;
+            for (i, (dx, top)) in [(-0.42, -0.55), (-0.14, -0.8), (0.14, -0.75), (0.42, -0.5)].iter().enumerate() {
+                let _ = i;
+                let x = m.x + h * dx;
+                l(pos2(x, base), pos2(x, m.y + h * top));
+            }
+            l(pos2(m.x - h * 0.42, base), pos2(m.x - h * 0.72, m.y - h * 0.05));
+            let mut palm = Vec::new();
+            for i in 0..=10 {
+                let a = std::f32::consts::PI * i as f32 / 10.0;
+                palm.push(pos2(m.x + a.cos() * h * 0.5, base + a.sin() * h * 0.6));
+            }
+            p.add(Shape::line(palm, s));
+        }
+        Icon::Signature => {
+            // A handwritten stroke over a base line.
+            let pts: Vec<Pos2> = (0..=24)
+                .map(|i| {
+                    let u = i as f32 / 24.0;
+                    let x = m.x - h * 0.8 + u * h * 1.6;
+                    let y = m.y - h * 0.05 - (u * std::f32::consts::TAU * 1.5).sin() * h * 0.35 * (1.0 - u * 0.4);
+                    pos2(x, y)
+                })
+                .collect();
+            p.add(Shape::line(pts, s));
+            l(m + vec2(-h * 0.85, h * 0.62), m + vec2(h * 0.85, h * 0.62));
         }
         Icon::Search => {
             let c0 = m + vec2(-h * 0.15, -h * 0.15);

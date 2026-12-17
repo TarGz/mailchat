@@ -234,6 +234,54 @@ pub fn job(text: &str, d: &Doc, wrap: f32, size: f32, ink: Color32, link: Color3
     j
 }
 
+/// A web address as shown and as linked: "https://www.targz.fr/" shows "targz.fr".
+pub fn site(s: &str) -> (String, String) {
+    let t = s.trim();
+    let bare = t.trim_start_matches("https://").trim_start_matches("http://").trim_start_matches("www.").trim_end_matches('/');
+    let href = if t.starts_with("http://") || t.starts_with("https://") { t.to_string() } else { format!("https://{bare}") };
+    (bare.to_string(), href)
+}
+
+/// A social profile, any platform: its link, shown only as "@name" (the last part of the
+/// address). "https://www.linkedin.com/in/targz/" shows "@targz" and links there. A name
+/// without an address shows "@name" with no link (empty href).
+pub fn social(s: &str) -> (String, String) {
+    let t = s.trim();
+    let (shown, href) = site(t.trim_start_matches('@'));
+    let path = shown.split(['?', '#']).next().unwrap_or("");
+    if !path.contains('/') {
+        return (format!("@{}", path.trim_start_matches('@')), String::new());
+    }
+    let handle = path.split('/').filter(|p| !p.is_empty()).last().unwrap_or("").trim_start_matches('@');
+    (format!("@{handle}"), href)
+}
+
+/// The signature a style makes from its fields, as HTML.
+pub fn from_fields(f: &crate::sync::SigFields) -> String {
+    let a = |(shown, href): (String, String)| {
+        if href.is_empty() {
+            esc(&shown)
+        } else {
+            format!("<a href=\"{}\">{}</a>", esc(&href).replace('"', "&quot;"), esc(&shown))
+        }
+    };
+    let web = (!f.website.trim().is_empty()).then(|| a(site(&f.website)));
+    let soc = (!f.social.trim().is_empty()).then(|| a(social(&f.social)));
+    let txt = |s: &str| (!s.trim().is_empty()).then(|| esc(s.trim()));
+    let name_b = txt(&f.name).map(|n| format!("<b>{n}</b>"));
+    let lines: Vec<Option<String>> = match f.style.as_str() {
+        "pro" => vec![
+            name_b,
+            Some([txt(&f.role), txt(&f.company)].into_iter().flatten().collect::<Vec<_>>().join(" · ")).filter(|s| !s.is_empty()),
+            txt(&f.phone),
+            web,
+        ],
+        "creator" => vec![name_b, txt(&f.role), Some([web, soc].into_iter().flatten().collect::<Vec<_>>().join(" · ")).filter(|s| !s.is_empty())],
+        _ => vec![txt(&f.name), web],
+    };
+    lines.into_iter().flatten().collect::<Vec<_>>().join("<br>")
+}
+
 /// Show a signature as the mail will: bold in bold, links in their colour and underlined.
 pub fn show(ui: &mut eframe::egui::Ui, html: &str, size: f32, ink: Color32, link: Color32) {
     let d = parse(html);
@@ -252,6 +300,20 @@ pub fn show(ui: &mut eframe::egui::Ui, html: &str, size: f32, ink: Color32, link
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn social_links_show_the_handle() {
+        assert_eq!(social("@targz"), ("@targz".into(), String::new()));
+        assert_eq!(social("instagram.com/targz"), ("@targz".into(), "https://instagram.com/targz".into()));
+        assert_eq!(social("https://x.com/targz?s=1"), ("@targz".into(), "https://x.com/targz?s=1".into()));
+        assert_eq!(social("https://www.instagram.com/targz/"), ("@targz".into(), "https://www.instagram.com/targz/".into()));
+        assert_eq!(social("https://www.linkedin.com/in/jterraz/"), ("@jterraz".into(), "https://www.linkedin.com/in/jterraz/".into()));
+        assert_eq!(social("targz"), ("@targz".into(), String::new()));
+        assert_eq!(site("https://www.targz.fr/").0, "targz.fr");
+        let f = crate::sync::SigFields { style: "creator".into(), name: "Julien".into(), role: "Artist".into(), website: "targz.fr".into(), social: "instagram.com/targz".into(), ..Default::default() };
+        let d = parse(&from_fields(&f));
+        assert_eq!(d.text, "Julien\nArtist\ntargz.fr · @targz");
+    }
 
     #[test]
     fn round_trip_and_edits() {

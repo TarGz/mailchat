@@ -51,6 +51,7 @@ enum View {
     Snoozed,
     Starred,
     Sent,
+    Drafts,
     Archive,
     Spam,
     Trash,
@@ -222,6 +223,10 @@ struct Compose {
     no_signature: bool,
     /// The signature block put into the body at Send, taken out again if the send is undone.
     signed: Option<String>,
+    /// Opened from Drafts: the server copy (folder, id) to remove once sent, saved again or
+    /// discarded, and the draft's row here.
+    draft_of: Option<(String, u32)>,
+    draft_msg: Option<usize>,
 }
 
 struct SnoozeDialog {
@@ -314,6 +319,8 @@ struct App {
     /// The recipient being typed, before it becomes a chip. compose.to holds the committed
     /// ones, so sending and the outbox see the same string they always did.
     to_draft: String,
+    /// Drafts on their way to the server, by their row id: back in the editor if the save fails.
+    draft_backup: std::collections::HashMap<usize, Compose>,
     /// Where the completion list was drawn last frame. Pressing a row takes the focus off the
     /// field, which used to close the list before the click landed; keeping it open while the
     /// pointer is inside this rectangle is what makes a suggestion clickable at all.
@@ -338,6 +345,8 @@ struct App {
     todo_token_saved: Option<bool>,
     /// The signatures being edited in Settings → Accounts, by account, as text plus bold and links.
     sig_docs: HashMap<usize, sigedit::Doc>,
+    /// Settings → Signatures: the editor, while open.
+    sig_sheet: Option<settings::SigSheet>,
     /// Sender photos and company logos.
     avatars: avatars::Avatars,
     /// Reader gestures: swipe left archives, swipe right marks as spam, ⌘ + scroll opens the next or previous.
@@ -470,6 +479,7 @@ impl App {
             thread_view: false,
             sender_open: None,
             to_draft: String::new(),
+            draft_backup: Default::default(),
             to_list: Rect::NOTHING,
             notify_asked: false,
             last_auto_sync: 0.0,
@@ -507,6 +517,7 @@ impl App {
             todo_token: String::new(),
             todo_token_saved: None,
             sig_docs: HashMap::new(),
+            sig_sheet: None,
             avatars: avatars::Avatars::new(ctx.clone()),
             pending_flags: Default::default(),
             pending_moves: Vec::new(),
@@ -562,6 +573,7 @@ impl App {
             View::Starred => m.starred && m.folder != Folder::Trash && m.folder != Folder::Spam,
             View::Spam => m.folder == Folder::Spam,
             View::Sent => m.folder == Folder::Sent,
+            View::Drafts => m.folder == Folder::Drafts,
             View::Archive => m.folder == Folder::Archive,
             View::Trash => m.folder == Folder::Trash,
         }
@@ -819,6 +831,11 @@ impl App {
     }
 
     fn open_message(&mut self, id: usize) {
+        // A draft opens in the editor, to carry on writing it.
+        if self.idx(id).map_or(false, |i| self.msgs[i].folder == Folder::Drafts) {
+            self.edit_draft(id);
+            return;
+        }
         // Opened from the list: keep its order before this message is marked read.
         if !self.reader_order.contains(&id) && self.results.is_none() {
             let (rows, read) = self.rows(Local::now());
@@ -1162,6 +1179,11 @@ fn hline(ui: &mut Ui, color: Color32) {
 }
 
 impl eframe::App for App {
+    #[cfg(target_os = "macos")]
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        [0.0; 4]
+    }
+
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.web_want = None;
         self.draw(ctx);
@@ -1303,7 +1325,8 @@ impl App {
             self.toast_area(ctx, t);
             return;
         }
-        egui::CentralPanel::default().frame(egui::Frame::none().fill(pal.bg)).show(ctx, |ui| {
+        let body_fill = if cfg!(target_os = "macos") { window_shape(ctx, pal.bg) } else { pal.bg };
+        egui::CentralPanel::default().frame(egui::Frame::none().fill(body_fill)).show(ctx, |ui| {
             if self.compose.open {
                 // The field isn't on this screen: it must not stay open unseen.
                 self.find.open = false;
@@ -1408,7 +1431,7 @@ impl App {
         if cmd && bracket {
             self.go_back();
         }
-        // Alt+Cmd 1-3: All Inboxes, Sent, Starred. Cmd 1-9: one account's inbox.
+        // Alt+Cmd 1-4: All Inboxes, Sent, Starred, Drafts. Cmd 1-9: one account's inbox.
         let nums = [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8, Key::Num9];
         let alt_down = ctx.input(|i| i.modifiers.alt);
         for (n, key) in nums.iter().enumerate() {
@@ -1418,6 +1441,7 @@ impl App {
                         0 => self.go_inbox(None),
                         1 => self.go_view(View::Sent),
                         2 => self.go_view(View::Starred),
+                        3 => self.go_view(View::Drafts),
                         _ => {}
                     }
                 } else if n < self.accounts.len() {
@@ -1541,7 +1565,7 @@ impl App {
             ui.add_space(44.0);
             return;
         }
-        let left = if cfg!(target_os = "macos") { 84.0 } else { 16.0 };
+        let left = 16.0;
         let mut child = ui.child_ui(Rect::from_min_size(full.min + vec2(left, 9.0), vec2(400.0, 28.0)), egui::Layout::left_to_right(egui::Align::Center), None);
         child.spacing_mut().item_spacing.x = 8.0;
         if icon_button(&mut child, pal, Icon::Gear, 26.0, true).on_hover_text("Settings (⌘,)").clicked() {
@@ -1567,6 +1591,7 @@ impl App {
             View::Snoozed => "Snoozed".into(),
             View::Starred => "Starred".into(),
             View::Sent => "Sent".into(),
+            View::Drafts => "Drafts".into(),
             View::Archive => "Archive".into(),
             View::Spam => "Spam".into(),
             View::Trash => "Trash".into(),
@@ -1965,12 +1990,144 @@ impl App {
         sync::send_mail(acc, pw, mail, id, self.sync_tx.clone(), self.ectx.clone());
     }
 
+    /// Open a draft in the editor.
+    fn edit_draft(&mut self, id: usize) {
+        self.close_results();
+        let Some(i) = self.idx(id) else { return };
+        let m = &self.msgs[i];
+        let cc = m.raw.as_ref().and_then(|raw| {
+            let p = mail_parser::MessageParser::default().parse(raw.as_slice())?;
+            let list: Vec<String> = p.cc()?.iter().filter_map(|a| a.address().map(|x| x.to_string())).collect();
+            Some(list.join(", "))
+        }).unwrap_or_default();
+        self.compose = Compose {
+            open: true,
+            to: m.to.clone(),
+            show_cc: !cc.is_empty(),
+            cc,
+            subject: m.subject.clone(),
+            body: m.body.trim_end().to_string(),
+            from_account: m.account,
+            focus_body: true,
+            draft_of: m.uid.zip(m.server_box.clone()).map(|(u, b)| (b, u)),
+            draft_msg: Some(id),
+            ..Default::default()
+        };
+        self.to_draft.clear();
+    }
+
+    /// A draft is done with (sent or discarded): out of the list here and off the server.
+    fn forget_draft(&mut self, server: Option<(String, u32)>, local: Option<usize>) {
+        if let Some(i) = local.and_then(|id| self.idx(id)) {
+            let ai = self.msgs[i].account;
+            self.msgs.remove(i);
+            if let Some((b, u)) = server {
+                if let Some(acc) = self.cfg.accounts.get(ai).cloned() {
+                    if let Ok(pw) = sync::load_password(&acc.email) {
+                        sync::delete_draft(acc, pw, b, u);
+                    }
+                }
+            }
+            self.save_cache();
+        }
+    }
+
+    /// Save what is in the editor to the account's Drafts folder, and close the editor.
+    fn save_draft(&mut self, t: f64) {
+        self.commit_to_draft();
+        let ai = self.compose.from_account.min(self.cfg.accounts.len().saturating_sub(1));
+        let Some(acc) = self.cfg.accounts.get(ai).cloned() else {
+            self.toast(t, "Add an account to save drafts", None);
+            return;
+        };
+        let Ok(pw) = sync::load_password(&acc.email) else {
+            self.toast(t, format!("Not saved: the password for {} is missing on this Mac (Settings → Accounts)", acc.email), None);
+            return;
+        };
+        let c = std::mem::take(&mut self.compose);
+        self.to_draft.clear();
+        let mail = sync::OutMail {
+            calendar: None,
+            html: None,
+            from_name: acc.name.clone(),
+            to: c.to.clone(),
+            cc: c.cc.clone(),
+            bcc: c.bcc.clone(),
+            subject: c.subject.clone(),
+            body: c.body.clone(),
+            attachments: c.attachments.clone(),
+            in_reply_to: None,
+        };
+        // The row in Drafts shows at once; the server's id comes back with DraftSaved.
+        if let Some(i) = c.draft_msg.and_then(|id| self.idx(id)) {
+            self.msgs.remove(i);
+        }
+        let id = self.next_id;
+        self.next_id += 1;
+        self.msgs.push(Msg {
+            id,
+            account: ai,
+            from_name: "Me".into(),
+            from_addr: acc.email.clone(),
+            to: c.to.clone(),
+            subject: c.subject.clone(),
+            body: c.body.clone(),
+            received: Local::now(),
+            unread: false,
+            starred: false,
+            bulk: false,
+            folder: Folder::Drafts,
+            bucket: Bucket::Primary,
+            snoozed_until: None,
+            attention: None,
+            tags: vec![],
+            uid: None,
+            raw: None,
+            server_box: None,
+            invite: None,
+            found: None,
+        });
+        self.draft_backup.insert(id, c);
+        self.toast(t, "Saving to Drafts…", None);
+        let replaces = self.draft_backup.get(&id).and_then(|c| c.draft_of.clone());
+        sync::save_draft(acc, pw, mail, replaces, id, self.sync_tx.clone(), self.ectx.clone());
+    }
+
+    /// The server answered a Save draft.
+    fn draft_saved(&mut self, id: usize, result: Result<(String, Option<u32>), String>, t: f64) {
+        let c = self.draft_backup.remove(&id);
+        match result {
+            Ok((b, uid)) => {
+                if let Some(i) = self.idx(id) {
+                    self.msgs[i].server_box = Some(b);
+                    self.msgs[i].uid = uid;
+                }
+                self.save_cache();
+                self.toast(t, "Saved in Drafts", None);
+            }
+            Err(e) => {
+                // Nothing is lost: the draft comes back in the editor.
+                if let Some(i) = self.idx(id) {
+                    self.msgs.remove(i);
+                }
+                if let Some(c) = c {
+                    if !self.compose.open {
+                        self.compose = Compose { open: true, focus_body: true, draft_msg: None, ..c };
+                    }
+                }
+                self.toast = Some(Toast { text: format!("Draft not saved: {e}"), until: t + 12.0, undo: None });
+            }
+        }
+    }
+
     /// The outgoing server answered for one outbox message.
     fn sent_done(&mut self, out_id: usize, result: Result<Vec<u8>, String>, t: f64) {
         let Some(p) = self.outbox.iter().position(|o| o.id == out_id) else { return };
         let o = self.outbox.remove(p);
         match result {
             Ok(raw) => {
+                let (server, local) = (o.draft.draft_of.clone(), o.draft.draft_msg);
+                self.forget_draft(server, local);
                 self.file_sent(o, Some(raw), Local::now());
                 self.toast(t, "Sent", None);
             }
@@ -2064,6 +2221,11 @@ impl App {
                     }
                     if self.menu_row(ui, Icon::Star, "⌥⌘3", "Starred", None, false, self.view == View::Starred) {
                         self.go_view(View::Starred);
+                        close = true;
+                    }
+                    let drafts = self.msgs.iter().filter(|m| m.folder == Folder::Drafts && m.found.is_none() && self.account_filter.map_or(true, |a| m.account == a)).count();
+                    if self.menu_row(ui, Icon::Compose, "⌥⌘4", "Drafts", (drafts > 0).then(|| drafts.to_string()), false, self.view == View::Drafts) {
+                        self.go_view(View::Drafts);
                         close = true;
                     }
                     // The other folders, as a row of icons.
@@ -3451,6 +3613,7 @@ impl App {
         let reply = self.compose.reply_to.and_then(|id| self.idx(id)).map(|i| self.msgs[i].clone());
         let (mut collapse, mut discard, mut send) = (false, false, false);
         let (esc, cmd_enter) = ui.input(|i| (i.key_pressed(Key::Escape), i.modifiers.command && i.key_pressed(Key::Enter)));
+        let mut save = ui.input(|i| i.modifiers.command && i.key_pressed(Key::S));
         if esc {
             if self.compose.review_open {
                 self.compose.review_open = false;
@@ -3476,8 +3639,8 @@ impl App {
         let content_right = if review { full.right() - panel_w - 16.0 } else { full.right() };
 
         // ---- top bar
-        let left = if cfg!(target_os = "macos") { 84.0 } else { 16.0 };
-        let bar_rect = Rect::from_min_max(full.min + vec2(left, 8.0), pos2(content_right - 16.0, full.top() + 44.0));
+        let left = 16.0;
+        let bar_rect = Rect::from_min_max(full.min + vec2(left, 10.0), pos2(content_right - 16.0, full.top() + 46.0));
         let title = if self.compose.subject.trim().is_empty() { "New message".to_string() } else { self.compose.subject.clone() };
         let tg = ui.fonts(|f| f.layout_job(one_line(&title, 13.0, pal.muted, (bar_rect.width() - 520.0).max(120.0))));
         let mid = (full.left() + content_right) / 2.0;
@@ -3497,40 +3660,57 @@ impl App {
             collapse = true;
         }
         if !review {
-            bar.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 10.0;
-                let next = shape_button(ui, vec2(84.0, 32.0), pal.pill, pal.pill.linear_multiply(0.85), |p, r| {
-                    p.text(r.left_center() + vec2(18.0, 0.0), Align2::LEFT_CENTER, "Next", FontId::proportional(14.0), pal.pill_ink);
-                    p.text(r.left_center() + vec2(18.5, 0.0), Align2::LEFT_CENTER, "Next", FontId::proportional(14.0), pal.pill_ink);
-                    icons::draw(p, Rect::from_center_size(r.right_center() - vec2(22.0, 0.0), Vec2::splat(12.0)), Icon::ArrowRight, pal.pill_ink);
-                });
-                if next.on_hover_text("Recipients, attachments and send (⌘↩)").clicked() {
-                    self.compose.review_open = true;
+            // Right to left, every control 32 pt tall on the bar's centre line.
+            let cy = bar_rect.center().y;
+            let mut x = bar_rect.right();
+            let mut slot = |w: f32, h: f32| {
+                x -= w;
+                let r = Rect::from_min_size(pos2(x, cy - h / 2.0), vec2(w, h));
+                x -= 10.0;
+                bar.child_ui(r, egui::Layout::left_to_right(egui::Align::Center), None)
+            };
+            let mut ui = slot(84.0, 32.0);
+            let next = shape_button(&mut ui, vec2(84.0, 32.0), pal.pill, pal.pill.linear_multiply(0.85), |p, r| {
+                p.text(r.left_center() + vec2(18.0, 0.0), Align2::LEFT_CENTER, "Next", FontId::proportional(14.0), pal.pill_ink);
+                p.text(r.left_center() + vec2(18.5, 0.0), Align2::LEFT_CENTER, "Next", FontId::proportional(14.0), pal.pill_ink);
+                icons::draw(p, Rect::from_center_size(r.right_center() - vec2(22.0, 0.0), Vec2::splat(12.0)), Icon::ArrowRight, pal.pill_ink);
+            });
+            if next.on_hover_text("Recipients, attachments and send (⌘↩)").clicked() {
+                self.compose.review_open = true;
+            }
+            let mut ui = slot(104.0, 32.0);
+            let keep = shape_button(&mut ui, vec2(104.0, 32.0), pal.card, pal.hover, |p, r| {
+                p.text(r.center(), Align2::CENTER_CENTER, "Save draft", FontId::proportional(14.0), pal.ink);
+            });
+            if keep.on_hover_text("Save in Drafts and close (⌘S)").clicked() {
+                save = true;
+            }
+            // The icon group: one card, 32 pt tall like the buttons beside it.
+            let n = if reply.is_some() { 3.0 } else { 2.0 };
+            let gw = 8.0 + n * 32.0 + (n - 1.0) * 2.0;
+            let mut ui = slot(gw, 32.0);
+            egui::Frame::none().fill(pal.card).rounding(16.0).inner_margin(egui::Margin::symmetric(4.0, 0.0)).show(&mut ui, |ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                if icon_button(ui, pal, Icon::Paperclip, 32.0, false).on_hover_text("Attach files").clicked() {
+                    self.pick_files();
                 }
-                egui::Frame::none().fill(pal.card).rounding(18.0).inner_margin(egui::Margin::symmetric(4.0, 2.0)).show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 2.0;
-                        if icon_button(ui, pal, Icon::Collapse, 32.0, false).on_hover_text("Collapse (Esc) and keep draft").clicked() {
-                            collapse = true;
-                        }
-                        if icon_button(ui, pal, Icon::Paperclip, 32.0, false).on_hover_text("Attach files").clicked() {
-                            self.pick_files();
-                        }
-                        if reply.is_some() {
-                            let on = !self.compose.hide_context;
-                            let r = shape_button(ui, Vec2::splat(32.0), if on { pal.pill } else { Color32::TRANSPARENT }, if on { pal.pill } else { pal.hover }, |p, r| {
-                                icons::draw(p, Rect::from_center_size(r.center(), Vec2::splat(15.0)), Icon::Sidebar, if on { pal.pill_ink } else { pal.ink });
-                            });
-                            if r.on_hover_text(if on { "Hide the original message" } else { "Show the original message" }).clicked() {
-                                self.compose.hide_context = on;
-                            }
-                        }
+                if icon_button(ui, pal, Icon::Collapse, 32.0, false).on_hover_text("Collapse (Esc) and keep draft").clicked() {
+                    collapse = true;
+                }
+                if reply.is_some() {
+                    let on = !self.compose.hide_context;
+                    let r = shape_button(ui, Vec2::splat(32.0), if on { pal.pill } else { Color32::TRANSPARENT }, if on { pal.pill } else { pal.hover }, |p, r| {
+                        icons::draw(p, Rect::from_center_size(r.center(), Vec2::splat(15.0)), Icon::Sidebar, if on { pal.pill_ink } else { pal.ink });
                     });
-                });
-                if icon_button(ui, pal, Icon::Trash, 32.0, false).on_hover_text("Discard draft").clicked() {
-                    discard = true;
+                    if r.on_hover_text(if on { "Hide the original message" } else { "Show the original message" }).clicked() {
+                        self.compose.hide_context = on;
+                    }
                 }
             });
+            let mut ui = slot(32.0, 32.0);
+            if icon_button(&mut ui, pal, Icon::Trash, 32.0, false).on_hover_text("Discard draft").clicked() {
+                discard = true;
+            }
         }
 
         // ---- left card: the message being answered (hidden while the panel is open)
@@ -3698,7 +3878,11 @@ impl App {
         // ---- actions
         if send {
             self.send_draft(t);
+        } else if save {
+            self.save_draft(t);
         } else if discard {
+            let (server, local) = (self.compose.draft_of.take(), self.compose.draft_msg.take());
+            self.forget_draft(server, local);
             self.compose = Compose::default();
         self.to_draft.clear();
             self.toast(t, "Draft discarded", None);
@@ -4261,6 +4445,88 @@ impl App {
     }
 }
 
+/// The window on macOS: the body, and above it a tab for the red / yellow / green buttons,
+/// joined to the body by a concave curve. The tab is hidden: it slides up out of the body when
+/// the pointer comes near the top-left corner, and the buttons fade in with it. Paints it all,
+/// takes a drag on the tab as a window drag, and keeps the content panels below the tab.
+/// Returns the panels' fill: none, the body is painted here.
+const TAB_W: f32 = 80.0;
+const TAB_H: f32 = 30.0;
+fn window_shape(ctx: &egui::Context, fill: Color32) -> Color32 {
+    let (tab_r, fillet, body_r) = (13.0_f32, 14.0_f32, 18.0_f32);
+    let screen = ctx.screen_rect();
+    let top = screen.top() + TAB_H;
+    // Open while the pointer is near the corner, or on the open tab.
+    let tab_full = Rect::from_min_size(screen.min, vec2(TAB_W, TAB_H));
+    let near = Rect::from_min_max(pos2(screen.left(), top), pos2(screen.left() + TAB_W + 60.0, top + 50.0));
+    let was_open = ctx.data(|d| d.get_temp::<bool>(egui::Id::new("window_tab_open")).unwrap_or(false));
+    let open = ctx.input(|i| i.pointer.hover_pos()).map_or(false, |p| near.contains(p) || (was_open && tab_full.expand(6.0).contains(p)));
+    ctx.data_mut(|d| d.insert_temp(egui::Id::new("window_tab_open"), open));
+    let k = ctx.animate_bool_with_time(egui::Id::new("window_tab_anim"), open, 0.24);
+    let e = 1.0 - (1.0 - k).powi(3); // ease out
+    // The buttons wait for the tab: they fade in over the last quarter of the opening, once the
+    // tab is up (98 % there), and fade out first on the way back.
+    let b = ((k - 0.75) / 0.25).clamp(0.0, 1.0);
+    set_window_buttons(b * b * (3.0 - 2.0 * b));
+
+    egui::TopBottomPanel::top("window_tab").exact_height(TAB_H).frame(egui::Frame::none()).show_separator_line(false).show(ctx, |ui| {
+        if k > 0.5 && ui.interact(tab_full, egui::Id::new("window_tab_drag"), Sense::click_and_drag()).drag_started() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+        }
+    });
+    let p = ctx.layer_painter(egui::LayerId::background());
+    // The body; its top-left corner turns square as the tab comes out of it.
+    p.rect_filled(Rect::from_min_max(pos2(screen.left(), top), screen.max), egui::Rounding { nw: body_r * (1.0 - e), ne: body_r, sw: body_r, se: body_r }, fill);
+    if e > 0.01 {
+        // The tab, rising from the body's top edge (and run down into it, so there is no seam).
+        let h = TAB_H * e;
+        p.rect_filled(Rect::from_min_max(pos2(screen.left(), top - h), pos2(screen.left() + TAB_W, top + body_r)), egui::Rounding { nw: tab_r.min(h), ne: tab_r.min(h), sw: 0.0, se: 0.0 }, fill);
+        // The concave curve from the tab's side into the body's top edge: a fan from the
+        // corner where they meet, out to a quarter circle.
+        let f = (fillet * e).max(0.5);
+        let corner = pos2(screen.left() + TAB_W, top);
+        let centre = pos2(corner.x + f, top - f);
+        let mut mesh = egui::Mesh::default();
+        mesh.colored_vertex(corner, fill);
+        let n = 24;
+        for i in 0..=n {
+            let a = std::f32::consts::FRAC_PI_2 * i as f32 / n as f32;
+            mesh.colored_vertex(pos2(centre.x - f * a.cos(), centre.y + f * a.sin()), fill);
+        }
+        for i in 1..=n as u32 {
+            mesh.add_triangle(0, i, i + 1);
+        }
+        p.add(mesh);
+    }
+    Color32::TRANSPARENT
+}
+
+/// Show the window's red / yellow / green buttons at this opacity (0 hides them).
+#[cfg(target_os = "macos")]
+fn set_window_buttons(alpha: f32) {
+    use objc2_app_kit::{NSApplication, NSWindowButton};
+    thread_local! { static LAST: std::cell::Cell<f32> = std::cell::Cell::new(-1.0); }
+    if LAST.with(|l| (l.get() - alpha).abs() < 0.005) {
+        return;
+    }
+    let Some(mtm) = objc2::MainThreadMarker::new() else { return };
+    let app = NSApplication::sharedApplication(mtm);
+    for w in app.windows().iter() {
+        if w.title().to_string() != "MailChat" {
+            continue;
+        }
+        for b in [NSWindowButton::CloseButton, NSWindowButton::MiniaturizeButton, NSWindowButton::ZoomButton] {
+            if let Some(btn) = w.standardWindowButton(b) {
+                btn.setAlphaValue(alpha as f64);
+                btn.setHidden(alpha < 0.01);
+            }
+        }
+        LAST.with(|l| l.set(alpha));
+    }
+}
+#[cfg(not(target_os = "macos"))]
+fn set_window_buttons(_alpha: f32) {}
+
 fn main() -> eframe::Result<()> {
     let args: Vec<String> = std::env::args().collect();
     let shot = args.iter().position(|a| a == "--screenshot").and_then(|i| args.get(i + 1).cloned());
@@ -4284,7 +4550,8 @@ fn main() -> eframe::Result<()> {
     }
     #[cfg(target_os = "macos")]
     {
-        viewport = viewport.with_fullsize_content_view(true).with_titlebar_shown(false).with_title_shown(false);
+        // Transparent: the window is drawn as a body with a tab on top for the window buttons.
+        viewport = viewport.with_fullsize_content_view(true).with_titlebar_shown(false).with_title_shown(false).with_transparent(true);
     }
     let mut options = eframe::NativeOptions::default();
     if shot.is_some() {

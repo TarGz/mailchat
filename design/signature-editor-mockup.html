@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>MailChat — signature editor mockup</title>
+<style>
+  :root { --bg:#f4f3f0; --card:#fff; --ink:#1d1d1f; --muted:#8a8a8e; --faint:#e6e5e1; --chip:#f0efec; --pill:#1c1c1e; --link:#2f6fd6; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); font:14px -apple-system,"SF Pro Text","Inter",sans-serif; color:var(--ink); }
+  .page { max-width:760px; margin:40px auto; padding:0 24px; }
+  h1 { font-size:28px; margin:0; display:flex; gap:12px; align-items:center; }
+  .sub { color:var(--muted); font-size:14.5px; margin:6px 0 18px; }
+  .sec { font-weight:600; font-size:13px; color:var(--muted); text-transform:uppercase; margin:22px 0 8px; }
+  .card { background:var(--card); border:1px solid #eeede9; border-radius:22px; padding:6px 20px; }
+  .row { display:flex; align-items:center; gap:12px; padding:14px 0; }
+  .row + .row { border-top:1px solid var(--faint); margin-left:46px; padding-left:0; }
+  .row + .row .tile { margin-left:-46px; }
+  .tile { width:34px; height:34px; border-radius:9px; background:var(--chip); display:grid; place-items:center; color:#6e6e73; flex:none; }
+  .grow { flex:1; min-width:0; }
+  .t { font-size:15px; } .d { font-size:13px; color:var(--muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .btn { border:0; border-radius:16px; padding:7px 14px; font:inherit; background:var(--chip); cursor:pointer; }
+  .btn.dark { background:var(--pill); color:#fff; font-weight:600; }
+  .note { color:var(--muted); font-size:12.5px; margin:8px 4px; }
+  /* sheet */
+  .scrim { position:fixed; inset:0; background:rgba(0,0,0,.22); display:none; align-items:center; justify-content:center; }
+  .scrim.on { display:flex; }
+  .sheet { width:min(980px,94vw); height:min(640px,90vh); background:var(--bg); border-radius:24px; box-shadow:0 30px 80px rgba(0,0,0,.25); display:grid; grid-template-rows:auto 1fr auto; overflow:hidden; }
+  .sh-top { padding:22px 28px 14px; border-bottom:1px solid var(--faint); display:flex; justify-content:space-between; }
+  .sh-top h2 { margin:0; font-size:22px; } .sh-top .sub { margin:2px 0 0; font-size:13px; }
+  .sh-body { display:grid; grid-template-columns:1.15fr 1fr; min-height:0; }
+  .left { padding:20px 28px; overflow:auto; border-right:1px solid var(--faint); }
+  .right { padding:20px 28px; background:#efeeea; overflow:auto; }
+  .lab { font-size:12.5px; color:var(--muted); margin:14px 0 6px; }
+  .tpls { display:grid; grid-template-columns:repeat(4,1fr); gap:10px; }
+  .tpl { background:var(--card); border:1.5px solid transparent; border-radius:14px; padding:12px; cursor:pointer; }
+  .tpl.on { border-color:var(--ink); background:#f6f5f2; }
+  .tpl b { display:block; font-size:13.5px; margin-bottom:4px; } .tpl span { font-size:11.5px; color:var(--muted); }
+  .fields { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+  .fields input { width:100%; border:1px solid var(--faint); background:var(--card); border-radius:10px; padding:8px 10px; font:inherit; }
+  .free { width:100%; min-height:110px; border:1px solid var(--faint); border-radius:12px; padding:10px; background:var(--card); }
+  .mail { background:var(--card); border-radius:16px; padding:18px 20px; }
+  .mail .to { color:var(--muted); font-size:12px; } .mail .addr { color:var(--link); margin:2px 0 12px; }
+  .mail hr { border:0; border-top:1px solid var(--faint); margin:14px 0; }
+  .sig a { color:var(--link); text-decoration:none; }
+  .sh-foot { padding:14px 28px; border-top:1px solid var(--faint); display:flex; justify-content:space-between; align-items:center; }
+  .link { background:none; border:0; font:inherit; color:var(--ink); cursor:pointer; }
+</style>
+</head>
+<body>
+<div class="page">
+  <h1><span style="color:#8a8a8e">✍︎</span> Signatures</h1>
+  <div class="sub">One signature per account, added under every mail you send from it.</div>
+  <div class="sec">Account signatures</div>
+  <div class="card" id="list"></div>
+  <div class="note">Edit opens the editor: pick a style, fill in the fields, see the mail as it will be sent.</div>
+</div>
+
+<div class="scrim" id="scrim">
+  <div class="sheet">
+    <div class="sh-top">
+      <div><h2>Edit signature</h2><div class="sub" id="who"></div></div>
+      <button class="link" onclick="closeSheet()" style="font-size:18px">✕</button>
+    </div>
+    <div class="sh-body">
+      <div class="left">
+        <div class="lab" style="margin-top:0">Style</div>
+        <div class="tpls" id="tpls"></div>
+        <div id="fieldsWrap">
+          <div class="lab">Details</div>
+          <div class="fields">
+            <input data-k="name" placeholder="Name">
+            <input data-k="role" placeholder="Role">
+            <input data-k="company" placeholder="Company">
+            <input data-k="website" placeholder="Website">
+            <input data-k="phone" placeholder="Phone">
+            <input data-k="social" placeholder="Instagram or LinkedIn link">
+          </div>
+        </div>
+        <div id="freeWrap" style="display:none">
+          <div class="lab">Your text <span style="opacity:.7">· select, then ⌘B bold, ⌘K link</span></div>
+          <div class="free" contenteditable="true" id="free">Julien Terraz<br><a href="#">julien.terraz.org</a></div>
+        </div>
+      </div>
+      <div class="right">
+        <div class="lab" style="margin-top:0">As sent</div>
+        <div class="mail">
+          <div class="to">To</div><div class="addr">someone@example.com</div>
+          <div>Hi Camille,<br>Thanks for yesterday, I'll send the files tonight.</div>
+          <hr>
+          <div class="sig" id="prev"></div>
+        </div>
+      </div>
+    </div>
+    <div class="sh-foot">
+      <button class="link" onclick="closeSheet()">Cancel</button>
+      <div style="display:flex;gap:10px"><button class="btn" onclick="none()">No signature</button><button class="btn dark" onclick="closeSheet()">Save</button></div>
+    </div>
+  </div>
+</div>
+
+<script>
+const accounts = [
+  { email: 'julien@targz.fr', sum: '@targz' },
+  { email: 'julien@terraz.org', sum: 'Julien Terraz · julien.terraz.org' },
+];
+const T = [
+  ['simple', 'Simple', 'Name and website'],
+  ['pro', 'Business', 'Name, role, company, phone'],
+  ['creator', 'Creator', 'Name, role, links'],
+  ['custom', 'Custom', 'Write it yourself'],
+];
+let tpl = 'simple';
+const f = { name: 'Julien Terraz', role: 'Artist', company: 'Targz', website: 'targz.fr', phone: '+33 6 00 00 00 00', social: 'instagram.com/targz' };
+
+document.getElementById('list').innerHTML = accounts.map((a, i) => `
+  <div class="row"><div class="tile">✉︎</div>
+    <div class="grow"><div class="t">${a.email}</div><div class="d">${a.sum}</div></div>
+    <button class="btn" onclick="openSheet(${i})">Edit</button></div>`).join('');
+
+function openSheet(i) { document.getElementById('who').textContent = accounts[i].email; document.getElementById('scrim').classList.add('on'); render(); }
+function closeSheet() { document.getElementById('scrim').classList.remove('on'); }
+function none() { closeSheet(); }
+
+function render() {
+  document.getElementById('tpls').innerHTML = T.map(([k, n, d]) =>
+    `<div class="tpl ${k === tpl ? 'on' : ''}" onclick="tpl='${k}';render()"><b>${n}</b><span>${d}</span></div>`).join('');
+  document.getElementById('fieldsWrap').style.display = tpl === 'custom' ? 'none' : '';
+  document.getElementById('freeWrap').style.display = tpl === 'custom' ? '' : 'none';
+  const a = (u) => u ? `<a href="#">${u.replace(/^https?:\/\//, '')}</a>` : '';
+  let h = '';
+  if (tpl === 'simple') h = `${f.name}<br>${a(f.website)}`;
+  if (tpl === 'pro') h = `<b>${f.name}</b><br>${[f.role, f.company].filter(Boolean).join(' · ')}<br>${f.phone}<br>${a(f.website)}`;
+  if (tpl === 'creator') h = `<b>${f.name}</b><br>${f.role}<br>${a(f.website)} · ${a(f.social)}`;
+  if (tpl === 'custom') h = document.getElementById('free').innerHTML;
+  document.getElementById('prev').innerHTML = h;
+}
+document.querySelectorAll('.fields input').forEach(inp => {
+  inp.value = f[inp.dataset.k];
+  inp.oninput = () => { f[inp.dataset.k] = inp.value; render(); };
+});
+document.getElementById('free').oninput = render;
+openSheet(0);
+</script>
+</body>
+</html>

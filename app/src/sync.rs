@@ -27,6 +27,23 @@ pub struct ImapAccount {
     /// Which of MailChat's account colours marks this account's mail; None: by its place.
     #[serde(default)]
     pub color: Option<usize>,
+    /// What the signature was made from in Settings → Signatures (its style and fields), so it
+    /// opens again as it was. The signature itself is `signature`.
+    #[serde(default)]
+    pub sig_fields: SigFields,
+}
+
+/// A signature made from a style: "simple", "pro", "creator", or "custom" (written by hand).
+#[derive(Clone, Default, Serialize, Deserialize, PartialEq, Debug)]
+#[serde(default)]
+pub struct SigFields {
+    pub style: String,
+    pub name: String,
+    pub role: String,
+    pub company: String,
+    pub website: String,
+    pub phone: String,
+    pub social: String,
 }
 
 #[derive(Clone, Copy, Serialize, Deserialize, PartialEq)]
@@ -381,6 +398,10 @@ pub struct SyncResult {
     pub archive_new: Vec<Fetched>,
     pub archive_flags: Vec<(u32, bool, bool)>,
     pub archive_uids: std::collections::HashSet<u32>,
+    /// The Drafts folder: its name, the drafts this Mac didn't have yet, and every id it holds.
+    pub drafts_box: Option<String>,
+    pub drafts_new: Vec<Fetched>,
+    pub drafts_uids: std::collections::HashSet<u32>,
 }
 
 /// What a message must look like on the server before it is changed. For mail a search found:
@@ -433,6 +454,8 @@ pub enum SyncEvent {
     Sent { email: String, out_id: usize, result: Result<Vec<u8>, String> },
     /// An invitation answer went out (or did not). No outbox entry stands behind it.
     Replied { email: String, result: Result<(), String> },
+    /// A draft went to the server's Drafts folder: (folder, its id there when found), or the error.
+    DraftSaved { id: usize, result: Result<(String, Option<u32>), String> },
     /// One message downloaded again in full, for the message with this id here.
     Source { id: usize, result: Result<Fetched, String> },
 }
@@ -453,12 +476,13 @@ pub fn start(
     known_inbox: std::collections::HashSet<u32>,
     known_sent: std::collections::HashSet<u32>,
     known_archive: std::collections::HashSet<u32>,
+    known_drafts: std::collections::HashSet<u32>,
     tx: Sender<SyncEvent>,
     ctx: eframe::egui::Context,
 ) {
     std::thread::spawn(move || {
         let email = account.email.clone();
-        let ev = match fetch(&account, &password, settings, connect_only, &known_inbox, &known_sent, &known_archive) {
+        let ev = match fetch(&account, &password, settings, connect_only, &known_inbox, &known_sent, &known_archive, &known_drafts) {
             Ok(result) => {
                 if !connect_only {
                     eprintln!(
@@ -596,6 +620,7 @@ fn apply_change(a: &ImapAccount, password: &str, mailbox: &str, uids: &[u32], ex
 #[derive(Clone, Copy)]
 enum BoxKind {
     Sent,
+    Drafts,
     Archive,
     Trash,
     Junk,
@@ -626,6 +651,7 @@ fn find_box(session: &mut imap::Session<native_tls::TlsStream<std::net::TcpStrea
     let names = session.list(Some(""), Some("*")).ok()?;
     let (flags, words): (&[&str], &[&str]) = match kind {
         BoxKind::Sent => (&["\\sent"], &["sent", "sent items", "sent messages", "sent mail", "envoyés", "messages envoyés"]),
+        BoxKind::Drafts => (&["\\drafts"], &["drafts", "draft", "brouillons"]),
         BoxKind::Archive => (&["\\archive", "\\all"], &["archive", "archives", "all mail"]),
         BoxKind::Trash => (&["\\trash"], &["trash", "deleted items", "deleted messages", "bin", "corbeille"]),
         BoxKind::Junk => (&["\\junk"], &["junk", "spam", "junk e-mail", "junk email", "pourriel"]),
@@ -748,6 +774,7 @@ fn fetch(
     known_inbox: &std::collections::HashSet<u32>,
     known_sent: &std::collections::HashSet<u32>,
     known_archive: &std::collections::HashSet<u32>,
+    known_drafts: &std::collections::HashSet<u32>,
 ) -> Result<SyncResult, String> {
     let mut session = connect(a, password)?;
     session.select("INBOX").map_err(|e| format!("Inbox folder not found: {e}"))?;
@@ -763,6 +790,9 @@ fn fetch(
         archive_new: vec![],
         archive_flags: vec![],
         archive_uids: Default::default(),
+        drafts_box: None,
+        drafts_new: vec![],
+        drafts_uids: Default::default(),
     };
     if connect_only {
         let _ = session.logout();
@@ -782,6 +812,19 @@ fn fetch(
             }
         }
         result.sent_box = Some(sent);
+    }
+    // Drafts: all of them, whatever their age; there are few.
+    if let Some(drafts) = find_box(&mut session, BoxKind::Drafts) {
+        if session.select(&drafts).is_ok() {
+            match fetch_folder(&mut session, "ALL", 200, known_drafts, &a.email) {
+                Ok((new, _, all)) => {
+                    result.drafts_new = new;
+                    result.drafts_uids = all;
+                    result.drafts_box = Some(drafts);
+                }
+                Err(e) => eprintln!("[mailchat] {}: drafts folder not read: {e}", a.email),
+            }
+        }
     }
     // Archive: the server's archive folder, the same window, half as many messages. Gmail has
     // none: archived mail is what All Mail holds outside the Inbox and Sent.
@@ -907,9 +950,15 @@ fn mailboxes(list: &str) -> Result<Vec<lettre::message::Mailbox>, String> {
 
 fn build_mail(a: &ImapAccount, m: &OutMail) -> Result<lettre::Message, String> {
     use lettre::message::{header::ContentType, Attachment, MultiPart, SinglePart};
-    let from_addr = a.email.parse().map_err(|e| format!("Your address “{}” isn't valid ({e})", a.email))?;
+    let from_addr: lettre::Address = a.email.parse().map_err(|e| format!("Your address “{}” isn't valid ({e})", a.email))?;
     let name = if m.from_name.trim().is_empty() { None } else { Some(m.from_name.trim().to_string()) };
-    let mut b = lettre::Message::builder().from(lettre::message::Mailbox::new(name, from_addr)).subject(m.subject.clone());
+    let mut b = lettre::Message::builder().from(lettre::message::Mailbox::new(name, from_addr.clone())).subject(m.subject.clone());
+    // A draft may have nobody to send to yet: it is only stored, never sent like this, so the
+    // envelope (which needs a recipient) points back at the sender. No header is written for it.
+    if [&m.to, &m.cc, &m.bcc].iter().all(|l| l.trim().is_empty()) {
+        let env = lettre::address::Envelope::new(Some(from_addr.clone()), vec![from_addr]).map_err(|e| e.to_string())?;
+        b = b.envelope(env);
+    }
     for mb in mailboxes(&m.to)? {
         b = b.to(mb);
     }
@@ -998,6 +1047,63 @@ pub fn send_mail(account: ImapAccount, password: String, mail: OutMail, out_id: 
         }
         let _ = tx.send(SyncEvent::Sent { email: account.email.clone(), out_id, result });
         ctx.request_repaint();
+    });
+}
+
+/// Remove one draft from the server for good: flagged deleted, then expunged.
+fn drop_draft(session: &mut Session, mailbox: &str, uid: u32) -> Result<(), String> {
+    session.select(mailbox).map_err(|e| e.to_string())?;
+    session.uid_store(uid.to_string(), "+FLAGS (\\Deleted)").map_err(|e| e.to_string())?;
+    if session.uid_expunge(uid.to_string()).is_err() {
+        session.expunge().map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// Put a draft in the server's Drafts folder, and take out the copy it replaces.
+pub fn save_draft(account: ImapAccount, password: String, mail: OutMail, replaces: Option<(String, u32)>, id: usize, tx: Sender<SyncEvent>, ctx: eframe::egui::Context) {
+    std::thread::spawn(move || {
+        let result = (|| {
+            let msg = build_mail(&account, &mail)?;
+            let raw = msg.formatted();
+            let mut s = connect(&account, &password)?;
+            let drafts = find_box(&mut s, BoxKind::Drafts).ok_or("no Drafts folder on the server")?;
+            s.append_with_flags(&drafts, &raw, &[imap::types::Flag::Seen, imap::types::Flag::Draft]).map_err(|e| e.to_string())?;
+            // Its id there, found by its Message-ID, so it can be replaced or removed later.
+            let mid = mail_parser::MessageParser::default().parse(&raw).and_then(|m| m.message_id().map(|x| x.to_string()));
+            let uid = mid.and_then(|mid| {
+                s.select(&drafts).ok()?;
+                s.uid_search(format!("HEADER Message-ID \"{mid}\"")).ok()?.into_iter().max()
+            });
+            if let Some((b, u)) = &replaces {
+                if let Err(e) = drop_draft(&mut s, b, *u) {
+                    eprintln!("[mailchat] {}: the older copy of the draft stays: {e}", account.email);
+                }
+            }
+            let _ = s.logout();
+            Ok((drafts, uid))
+        })();
+        match &result {
+            Ok((b, _)) => eprintln!("[mailchat] {}: draft “{}” saved in {b}", account.email, mail.subject),
+            Err(e) => eprintln!("[mailchat] {}: draft not saved: {e}", account.email),
+        }
+        let _ = tx.send(SyncEvent::DraftSaved { id, result });
+        ctx.request_repaint();
+    });
+}
+
+/// A draft was sent or thrown away: remove it from the server's Drafts folder.
+pub fn delete_draft(account: ImapAccount, password: String, mailbox: String, uid: u32) {
+    std::thread::spawn(move || {
+        let r = connect(&account, &password).and_then(|mut s| {
+            let r = drop_draft(&mut s, &mailbox, uid);
+            let _ = s.logout();
+            r
+        });
+        match r {
+            Ok(()) => eprintln!("[mailchat] {}: draft removed from {mailbox}", account.email),
+            Err(e) => eprintln!("[mailchat] {}: draft not removed from {mailbox}: {e}", account.email),
+        }
     });
 }
 

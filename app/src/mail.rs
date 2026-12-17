@@ -27,6 +27,7 @@ impl Bucket {
 pub enum Folder {
     Inbox,
     Sent,
+    Drafts,
     Archive,
     Spam,
     Trash,

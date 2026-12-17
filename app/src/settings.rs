@@ -10,9 +10,18 @@ pub enum SettingsPage {
     Notifications,
     Memory,
     Blocked,
+    Signatures,
     License,
     Appearance,
     Todo,
+}
+
+/// The signature editor while it is open: which account, the style and fields being edited,
+/// and the signature as it was (put back by Cancel).
+pub struct SigSheet {
+    pub ai: usize,
+    pub fields: sync::SigFields,
+    pub before: String,
 }
 
 #[derive(Clone)]
@@ -76,7 +85,7 @@ fn days_label(d: u32) -> &'static str {
 }
 
 fn card(pal: Pal, ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
-    egui::Frame::none().fill(pal.card).stroke(Stroke::new(1.0, pal.faint)).rounding(18.0).inner_margin(egui::Margin::symmetric(18.0, 14.0)).show(ui, |ui| {
+    egui::Frame::none().fill(pal.card).stroke(Stroke::new(1.0, pal.faint.linear_multiply(0.7))).rounding(22.0).inner_margin(egui::Margin::symmetric(20.0, 14.0)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         add(ui);
     });
@@ -99,6 +108,25 @@ pub(super) fn known_archive(msgs: &[Msg], ai: usize) -> HashSet<u32> {
         .filter(|m| m.account == ai && m.found.is_none() && m.folder == Folder::Archive)
         .filter(|m| m.server_box.as_deref().map_or(false, |b| !b.starts_with('→')))
         .filter_map(|m| m.uid)
+        .collect()
+}
+
+/// The ids of the server's Drafts folder this Mac already has.
+pub(super) fn known_drafts(msgs: &[Msg], ai: usize) -> HashSet<u32> {
+    msgs.iter().filter(|m| m.account == ai && m.found.is_none() && m.folder == Folder::Drafts && m.server_box.is_some()).filter_map(|m| m.uid).collect()
+}
+
+/// Drafts of an account gone from the server's Drafts folder (sent or deleted elsewhere), and
+/// copies saved here that the folder now stands for.
+pub(super) fn stale_drafts(msgs: &[Msg], ai: usize, drafts_box: &str, on_server: &HashSet<u32>) -> Vec<usize> {
+    msgs.iter()
+        .enumerate()
+        .filter(|(_, m)| m.found.is_none() && m.account == ai && m.folder == Folder::Drafts)
+        .filter(|(_, m)| match (m.uid, m.server_box.as_deref()) {
+            (Some(u), Some(b)) => b != drafts_box || !on_server.contains(&u),
+            _ => true,
+        })
+        .map(|(i, _)| i)
         .collect()
 }
 
@@ -236,7 +264,8 @@ impl App {
                 self.acct_status.insert(acc.email.clone(), AcctStatus::Syncing);
                 let (known_inbox, known_sent) = known_ids(&self.msgs, ai);
                 let known_archive = known_archive(&self.msgs, ai);
-                sync::start(acc, pw, self.cfg.sync, false, known_inbox, known_sent, known_archive, self.sync_tx.clone(), ctx.clone());
+                let known_drafts = known_drafts(&self.msgs, ai);
+                sync::start(acc, pw, self.cfg.sync, false, known_inbox, known_sent, known_archive, known_drafts, self.sync_tx.clone(), ctx.clone());
             }
             Err(sync::PwError::Missing) => {
                 eprintln!("[mailchat] {}: password missing from this Mac's keychain", acc.email);
@@ -303,6 +332,7 @@ impl App {
                 SyncEvent::Done { email, result, .. } => self.apply_fetched(&email, result, t),
                 SyncEvent::Changed { email, mailbox, uids, change, error } => self.change_done(&email, &mailbox, uids, change, error, t),
                 SyncEvent::Sent { out_id, result, .. } => self.sent_done(out_id, result, t),
+                SyncEvent::DraftSaved { id, result } => self.draft_saved(id, result, t),
                 SyncEvent::Source { id, result } => self.source_arrived(id, result),
                 SyncEvent::Replied { result, .. } => match result {
                     Ok(()) => self.toast(t, "Answer sent to the organiser", None),
@@ -351,7 +381,7 @@ impl App {
             subject: f.subject,
             body: f.body,
             received: f.received,
-            unread: !f.seen && folder != Folder::Sent,
+            unread: !f.seen && folder != Folder::Sent && folder != Folder::Drafts,
             starred: f.flagged,
             bulk: f.bulk,
             folder,
@@ -393,6 +423,9 @@ impl App {
         // Archive is the server's archive folder: what it holds, nothing else.
         if let Some(archive_box) = r.archive_box.clone() {
             drop.extend(stale_archive(&self.msgs, ai, &archive_box, &r.archive_uids, r.since));
+        }
+        if let Some(drafts_box) = r.drafts_box.as_deref() {
+            drop.extend(stale_drafts(&self.msgs, ai, drafts_box, &r.drafts_uids));
         }
         if !drop.is_empty() {
             let mut i = 0;
@@ -436,6 +469,15 @@ impl App {
                     continue;
                 }
                 let m = self.msg_from_fetched(ai, f, Folder::Archive, Some(archive_box.clone()));
+                self.msgs.push(m);
+            }
+        }
+        if let Some(drafts_box) = r.drafts_box {
+            for f in r.drafts_new {
+                if self.msgs.iter().any(|m| m.found.is_none() && m.account == ai && m.uid == Some(f.uid) && m.server_box.as_deref() == Some(drafts_box.as_str())) {
+                    continue;
+                }
+                let m = self.msg_from_fetched(ai, f, Folder::Drafts, Some(drafts_box.clone()));
                 self.msgs.push(m);
             }
         }
@@ -534,8 +576,8 @@ impl App {
         }
         f.testing = true;
         f.email = email.clone();
-        let acc = ImapAccount { email, name: f.name.trim().to_string(), host, port, username, smtp_host: f.smtp_host.trim().to_string(), smtp_port: f.smtp_port.trim().parse().unwrap_or(465), signature: String::new(), color: None };
-        sync::start(acc, f.password.clone(), self.cfg.sync, true, Default::default(), Default::default(), Default::default(), self.sync_tx.clone(), ctx.clone());
+        let acc = ImapAccount { email, name: f.name.trim().to_string(), host, port, username, smtp_host: f.smtp_host.trim().to_string(), smtp_port: f.smtp_port.trim().parse().unwrap_or(465), signature: String::new(), color: None, sig_fields: Default::default() };
+        sync::start(acc, f.password.clone(), self.cfg.sync, true, Default::default(), Default::default(), Default::default(), Default::default(), self.sync_tx.clone(), ctx.clone());
     }
 
     fn finish_add(&mut self, email: &str, ctx: &egui::Context, t: f64) {
@@ -549,7 +591,7 @@ impl App {
             return;
         }
         let username = if f.username.trim().is_empty() { f.email.clone() } else { f.username.trim().to_string() };
-        let acc = ImapAccount { email: f.email.clone(), name: f.name.trim().to_string(), host: f.host.trim().to_string(), port: f.port.trim().parse().unwrap_or(993), username, smtp_host: f.smtp_host.trim().to_string(), smtp_port: f.smtp_port.trim().parse().unwrap_or(465), signature: String::new(), color: None };
+        let acc = ImapAccount { email: f.email.clone(), name: f.name.trim().to_string(), host: f.host.trim().to_string(), port: f.port.trim().parse().unwrap_or(993), username, smtp_host: f.smtp_host.trim().to_string(), smtp_port: f.smtp_port.trim().parse().unwrap_or(465), signature: String::new(), color: None, sig_fields: Default::default() };
         self.close_results();
         self.forget_views();
         if !self.real_mode() {
@@ -642,7 +684,7 @@ impl App {
         let pal = self.pal();
         let side = if self.background.dark() { Color32::from_rgb(0x1E, 0x1E, 0x21) } else { Color32::from_rgb(0xFA, 0xFA, 0xF8) };
         egui::SidePanel::left("settings_nav")
-            .exact_width(196.0)
+            .exact_width(230.0)
             .resizable(false)
             .frame(egui::Frame::none().fill(side).stroke(Stroke::new(1.0, pal.faint)).inner_margin(egui::Margin { left: 12.0, right: 12.0, top: 18.0, bottom: 12.0 }))
             .show(ctx, |ui| self.settings_nav(ui));
@@ -659,6 +701,7 @@ impl App {
                     ui.add_space(40.0);
                 });
             });
+        self.sig_sheet_ui(ctx, t);
     }
 
     fn settings_nav(&mut self, ui: &mut Ui) {
@@ -679,16 +722,17 @@ impl App {
         let group = |ui: &mut Ui, name: &str| {
             ui.horizontal(|ui| {
                 ui.add_space(6.0);
-                ui.label(RichText::new(name).size(12.5).color(pal.muted));
+                bold(ui, name, 12.5, pal.muted);
             });
-            ui.add_space(2.0);
+            ui.add_space(4.0);
         };
         let items_mail = [
             (SettingsPage::Accounts, Icon::Person, "Accounts"),
             (SettingsPage::Sync, Icon::Refresh, "Sync"),
-            (SettingsPage::Notifications, Icon::Sparkle, "Notifications"),
-            (SettingsPage::Memory, Icon::Card, "Memory"),
-            (SettingsPage::Blocked, Icon::Ban, "Blocked Senders"),
+            (SettingsPage::Notifications, Icon::Bell, "Notifications"),
+            (SettingsPage::Memory, Icon::Card, "Memory & Preferences"),
+            (SettingsPage::Blocked, Icon::Hand, "Blocked Senders"),
+            (SettingsPage::Signatures, Icon::Signature, "Signatures"),
         ];
         let items_app = [(SettingsPage::License, Icon::Key, "About"), (SettingsPage::Appearance, Icon::Palette, "Appearance"), (SettingsPage::Todo, Icon::CheckCircle, "To-do")];
         group(ui, "Mail");
@@ -704,15 +748,15 @@ impl App {
 
     fn nav_item(&mut self, ui: &mut Ui, page: SettingsPage, icon: Icon, name: &str) {
         let pal = self.pal();
-        let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 38.0), Sense::click());
+        let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
         let sel = self.settings_page == page;
         if sel {
             ui.painter().rect_filled(r, 10.0, if self.background.dark() { pal.faint } else { Color32::from_rgb(0xEE, 0xED, 0xE9) });
         } else if resp.hovered() {
             ui.painter().rect_filled(r, 10.0, pal.hover);
         }
-        icons::draw(ui.painter(), Rect::from_center_size(r.left_center() + vec2(20.0, 0.0), Vec2::splat(16.0)), icon, pal.ink);
-        ui.painter().text(r.left_center() + vec2(42.0, 0.0), Align2::LEFT_CENTER, name, FontId::proportional(14.0), pal.ink);
+        icons::draw(ui.painter(), Rect::from_center_size(r.left_center() + vec2(20.0, 0.0), Vec2::splat(18.0)), icon, pal.ink);
+        ui.painter().text(r.left_center() + vec2(44.0, 0.0), Align2::LEFT_CENTER, name, FontId::proportional(14.5), pal.ink);
         if resp.clicked() {
             self.settings_page = page;
         }
@@ -726,6 +770,7 @@ impl App {
             SettingsPage::Notifications => self.page_notifications(ui, t),
             SettingsPage::Memory => self.page_memory(ui, t),
             SettingsPage::Blocked => self.page_blocked(ui, t),
+            SettingsPage::Signatures => self.page_signatures(ui, t),
             SettingsPage::License => self.page_license(ui, ctx, now),
             SettingsPage::Appearance => self.page_appearance(ui, t),
             SettingsPage::Todo => self.page_todo(ui, t),
@@ -736,36 +781,47 @@ impl App {
     fn page_header(&self, ui: &mut Ui, icon: Icon, title: &str, sub: &str) {
         let pal = self.pal();
         ui.horizontal(|ui| {
-            let (r, _) = ui.allocate_exact_size(Vec2::splat(24.0), Sense::hover());
-            icons::draw(ui.painter(), r.shrink(3.0), icon, pal.ink);
-            bold(ui, title, 21.0, pal.ink);
+            let (r, _) = ui.allocate_exact_size(Vec2::splat(30.0), Sense::hover());
+            icons::draw(ui.painter(), r.shrink(3.0), icon, pal.muted);
+            ui.add_space(4.0);
+            bold(ui, title, 28.0, pal.ink);
         });
-        ui.add_space(2.0);
-        ui.label(RichText::new(sub).size(13.0).color(pal.muted));
-        ui.add_space(16.0);
+        ui.add_space(4.0);
+        ui.label(RichText::new(sub).size(14.5).color(pal.muted));
+        ui.add_space(14.0);
     }
 
     fn section(&self, ui: &mut Ui, title: &str) {
         let pal = self.pal();
-        ui.add_space(18.0);
-        bold(ui, &title.to_uppercase(), 12.5, pal.muted);
-        ui.add_space(6.0);
+        ui.add_space(20.0);
+        bold(ui, &title.to_uppercase(), 13.0, pal.muted);
+        ui.add_space(8.0);
     }
 
     /// One settings row: icon tile, title and description on the left, a control on the right.
     fn row(&self, ui: &mut Ui, icon: Icon, title: &str, desc: &str, control: impl FnOnce(&mut Ui)) {
         let pal = self.pal();
+        // Rows after the first in a card are parted by a hairline, from the text to the edge.
+        if ui.cursor().top() > ui.min_rect().top() + 1.0 {
+            ui.add_space(6.0);
+            let y = ui.cursor().top();
+            let x0 = ui.min_rect().left() + 44.0;
+            ui.painter().hline(x0..=ui.max_rect().right() + 20.0, y, Stroke::new(1.0, pal.faint));
+            ui.add_space(8.0);
+        } else {
+            ui.add_space(2.0);
+        }
         ui.horizontal(|ui| {
-            let (r, _) = ui.allocate_exact_size(Vec2::splat(32.0), Sense::hover());
-            ui.painter().rect_filled(r, 8.0, pal.chip_bg);
-            icons::draw(ui.painter(), r.shrink(8.0), icon, pal.chip_ink);
+            let (r, _) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::hover());
+            ui.painter().rect_filled(r, 9.0, pal.chip_bg);
+            icons::draw(ui.painter(), r.shrink(9.0), icon, pal.chip_ink);
             ui.add_space(6.0);
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
                 ui.set_max_width((ui.available_width() - 190.0).max(170.0));
-                ui.label(RichText::new(title).size(14.5).color(pal.ink));
+                ui.label(RichText::new(title).size(15.0).color(pal.ink));
                 if !desc.is_empty() {
-                    ui.label(RichText::new(desc).size(12.5).color(pal.muted));
+                    ui.label(RichText::new(desc).size(13.0).color(pal.muted));
                 }
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), control);
@@ -842,7 +898,6 @@ impl App {
         let mut save_pw: Option<usize> = None;
         let mut save_smtp: Option<usize> = None;
         let mut cancel_smtp = false;
-        let mut save_signature = false;
         let mut save_color = false;
         for ai in 0..self.cfg.accounts.len() {
             let acc = self.cfg.accounts[ai].clone();
@@ -922,113 +977,6 @@ impl App {
                         }
                     }
                 });
-                // Signature: typed here, added under every mail sent from this account.
-                ui.add_space(8.0);
-                ui.horizontal_top(|ui| {
-                    ui.add_space(44.0);
-                    ui.vertical(|ui| {
-                        let width = ui.available_width().min(460.0);
-                        let sig_id = egui::Id::new(("signature", ai));
-                        let link_id = egui::Id::new(("signature_link", ai));
-                        // You edit the signature as it looks; it is kept as HTML (bold, links).
-                        let stored = self.cfg.accounts[ai].signature.clone();
-                        let mut doc = match self.sig_docs.get(&ai) {
-                            Some(d) if crate::sigedit::to_html(d) == stored => d.clone(),
-                            _ => crate::sigedit::parse(&stored),
-                        };
-                        let mut action = None;
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new("Signature").size(12.5).color(pal.muted));
-                            ui.add_space(8.0);
-                            if ui.small_button(RichText::new("B").strong()).on_hover_text("Bold (⌘B)").clicked() {
-                                action = Some(SigEdit::Bold);
-                            }
-                            if ui.small_button("Link").on_hover_text("Link (⌘K): select the words first").clicked() {
-                                action = Some(SigEdit::Link);
-                            }
-                        });
-                        let old = doc.text.clone();
-                        let (ink, link_c) = (pal.ink, pal.link);
-                        let dot = 1.0 / ui.ctx().pixels_per_point();
-                        let shift = (14.5 * 0.03 / dot).round().max(1.0) * dot;
-                        let look = doc.clone();
-                        let mut layouter = |ui: &Ui, text: &str, wrap: f32| {
-                            let j = crate::sigedit::job(text, &look, wrap, 14.5, ink, link_c, shift, false);
-                            ui.fonts(|f| f.layout_job(j))
-                        };
-                        let out = egui::TextEdit::multiline(&mut doc.text)
-                            .id(sig_id)
-                            .desired_rows(3)
-                            .desired_width(width)
-                            .hint_text("Added under every mail you send from this account")
-                            .layouter(&mut layouter)
-                            .show(ui);
-                        if doc.text != old {
-                            crate::sigedit::follow_edit(&mut doc, &old);
-                        }
-                        // The typeface has no bold: bold letters are drawn a second time, a hair to the right.
-                        if !doc.bold.is_empty() {
-                            let j = crate::sigedit::job(&doc.text, &doc, out.galley.job.wrap.max_width, 14.5, ink, link_c, shift, true);
-                            let g = ui.fonts(|f| f.layout_job(j));
-                            ui.painter_at(out.response.rect).galley(out.galley_pos + vec2(shift, 0.0), g, ink);
-                        }
-                        if out.response.has_focus() {
-                            if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::B)) {
-                                action = Some(SigEdit::Bold);
-                            }
-                            if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::K)) {
-                                action = Some(SigEdit::Link);
-                            }
-                        }
-                        let sel = out.cursor_range.map(|r| r.as_sorted_char_range()).or_else(|| {
-                            egui::text_edit::TextEditState::load(ui.ctx(), sig_id).and_then(|st| st.cursor.char_range()).map(|r| {
-                                let (a, b) = (r.primary.index, r.secondary.index);
-                                a.min(b)..a.max(b)
-                            })
-                        });
-                        let mut focus_link = false;
-                        if let (Some(kind), Some(r)) = (action, sel.clone()) {
-                            match kind {
-                                SigEdit::Bold => crate::sigedit::toggle_bold(&mut doc, r.start, r.end),
-                                SigEdit::Link => {
-                                    if r.start < r.end {
-                                        crate::sigedit::add_link(&mut doc, r.start, r.end);
-                                        focus_link = true;
-                                    } else {
-                                        self.toast(t, "Select the words to link first", None);
-                                    }
-                                }
-                            }
-                            save_signature = true;
-                        }
-                        if out.response.lost_focus() {
-                            save_signature = true;
-                        }
-                        // The caret in a link: its address, to change or take off.
-                        if let Some(li) = sel.and_then(|r| crate::sigedit::link_at(&doc, r.start, r.end)) {
-                            ui.add_space(4.0);
-                            ui.horizontal(|ui| {
-                                ui.label(RichText::new("Link to").size(12.5).color(pal.muted));
-                                let f = ui.add(egui::TextEdit::singleline(&mut doc.links[li].2).id(link_id).desired_width((width - 130.0).max(120.0)));
-                                if focus_link {
-                                    f.request_focus();
-                                }
-                                if f.lost_focus() {
-                                    save_signature = true;
-                                }
-                                if ui.small_button("Remove link").clicked() {
-                                    doc.links.remove(li);
-                                    save_signature = true;
-                                }
-                            });
-                        }
-                        let html = crate::sigedit::to_html(&doc);
-                        if html != stored {
-                            self.cfg.accounts[ai].signature = html;
-                        }
-                        self.sig_docs.insert(ai, doc);
-                    });
-                });
                 if confirming {
                     ui.add_space(6.0);
                     ui.label(RichText::new("This removes the account from MailChat on all your Macs (the settings are shared through iCloud), and its password and mail from this Mac. Nothing is deleted on the server.").size(12.5).color(pal.muted));
@@ -1075,12 +1023,6 @@ impl App {
         if save_color {
             if let Err(e) = self.save_cfg() {
                 self.toast(t, format!("Colour not saved: {e}"), None);
-            }
-        }
-        if save_signature {
-            match self.save_cfg() {
-                Ok(()) => self.toast(t, "Signature saved", None),
-                Err(e) => self.toast(t, format!("Signature not saved: {e}"), None),
             }
         }
         if let (Some(ai), Some((_, host, port))) = (save_smtp, self.smtp_edit.take()) {
@@ -1246,6 +1188,322 @@ impl App {
         }
     }
 
+    fn page_signatures(&mut self, ui: &mut Ui, _t: f64) {
+        let pal = self.pal();
+        self.page_header(ui, Icon::Signature, "Signatures", "One signature per account, added under every mail you send from it.");
+        self.section(ui, "Account signatures");
+        if self.cfg.accounts.is_empty() {
+            card(pal, ui, |ui| {
+                ui.label(RichText::new("Add a mail account first (Settings → Accounts).").size(13.5).color(pal.muted));
+            });
+            return;
+        }
+        let mut edit = None;
+        card(pal, ui, |ui| {
+            for ai in 0..self.cfg.accounts.len() {
+                let email = self.cfg.accounts[ai].email.clone();
+                self.row(ui, Icon::Mail, &email, "", |ui| {
+                    if self.soft_button(ui, None, "Edit").clicked() {
+                        edit = Some(ai);
+                    }
+                });
+            }
+        });
+        ui.add_space(6.0);
+        ui.label(RichText::new("Edit opens the editor: pick a style, fill in the fields, and see the mail as it will be sent.").size(12.5).color(pal.muted));
+        if let Some(ai) = edit {
+            let acc = &self.cfg.accounts[ai];
+            let mut fields = acc.sig_fields.clone();
+            if fields.style.is_empty() {
+                fields.style = if acc.signature.trim().is_empty() { "simple".into() } else { "custom".into() };
+                if fields.name.is_empty() && !acc.name.contains('@') {
+                    fields.name = acc.name.clone();
+                }
+            }
+            self.sig_sheet = Some(SigSheet { ai, fields, before: acc.signature.clone() });
+        }
+    }
+
+    /// The signature written by hand: bold (⌘B) and links (⌘K) on the selected words.
+    fn sig_free_editor(&mut self, ui: &mut Ui, ai: usize, t: f64) {
+        let pal = self.pal();
+        let width = ui.available_width();
+        let sig_id = egui::Id::new(("signature", ai));
+        let link_id = egui::Id::new(("signature_link", ai));
+        // You edit the signature as it looks; it is kept as HTML (bold, links).
+        let stored = self.cfg.accounts[ai].signature.clone();
+        let mut doc = match self.sig_docs.get(&ai) {
+            Some(d) if crate::sigedit::to_html(d) == stored => d.clone(),
+            _ => crate::sigedit::parse(&stored),
+        };
+        let mut action = None;
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Signature").size(12.5).color(pal.muted));
+            ui.add_space(8.0);
+            if ui.small_button(RichText::new("B").strong()).on_hover_text("Bold (⌘B)").clicked() {
+                action = Some(SigEdit::Bold);
+            }
+            if ui.small_button("Link").on_hover_text("Link (⌘K): select the words first").clicked() {
+                action = Some(SigEdit::Link);
+            }
+        });
+        let old = doc.text.clone();
+        let (ink, link_c) = (pal.ink, pal.link);
+        let dot = 1.0 / ui.ctx().pixels_per_point();
+        let shift = (14.5 * 0.03 / dot).round().max(1.0) * dot;
+        let look = doc.clone();
+        let mut layouter = |ui: &Ui, text: &str, wrap: f32| {
+            let j = crate::sigedit::job(text, &look, wrap, 14.5, ink, link_c, shift, false);
+            ui.fonts(|f| f.layout_job(j))
+        };
+        let out = egui::TextEdit::multiline(&mut doc.text)
+            .id(sig_id)
+            .desired_rows(5)
+            .desired_width(width)
+            .hint_text("Added under every mail you send from this account")
+            .layouter(&mut layouter)
+            .show(ui);
+        if doc.text != old {
+            crate::sigedit::follow_edit(&mut doc, &old);
+        }
+        // The typeface has no bold: bold letters are drawn a second time, a hair to the right.
+        if !doc.bold.is_empty() {
+            let j = crate::sigedit::job(&doc.text, &doc, out.galley.job.wrap.max_width, 14.5, ink, link_c, shift, true);
+            let g = ui.fonts(|f| f.layout_job(j));
+            ui.painter_at(out.response.rect).galley(out.galley_pos + vec2(shift, 0.0), g, ink);
+        }
+        if out.response.has_focus() {
+            if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::B)) {
+                action = Some(SigEdit::Bold);
+            }
+            if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::K)) {
+                action = Some(SigEdit::Link);
+            }
+        }
+        let sel = out.cursor_range.map(|r| r.as_sorted_char_range()).or_else(|| {
+            egui::text_edit::TextEditState::load(ui.ctx(), sig_id).and_then(|st| st.cursor.char_range()).map(|r| {
+                let (a, b) = (r.primary.index, r.secondary.index);
+                a.min(b)..a.max(b)
+            })
+        });
+        let mut focus_link = false;
+        if let (Some(kind), Some(r)) = (action, sel.clone()) {
+            match kind {
+                SigEdit::Bold => crate::sigedit::toggle_bold(&mut doc, r.start, r.end),
+                SigEdit::Link => {
+                    if r.start < r.end {
+                        crate::sigedit::add_link(&mut doc, r.start, r.end);
+                        focus_link = true;
+                    } else {
+                        self.toast(t, "Select the words to link first", None);
+                    }
+                }
+            }
+            let _ = ();
+        }
+        if out.response.lost_focus() {
+            let _ = ();
+        }
+        // The caret in a link: its address, to change or take off.
+        if let Some(li) = sel.and_then(|r| crate::sigedit::link_at(&doc, r.start, r.end)) {
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Link to").size(12.5).color(pal.muted));
+                let f = ui.add(egui::TextEdit::singleline(&mut doc.links[li].2).id(link_id).desired_width((width - 130.0).max(120.0)));
+                if focus_link {
+                    f.request_focus();
+                }
+                if f.lost_focus() {
+                    let _ = ();
+                }
+                if ui.small_button("Remove link").clicked() {
+                    doc.links.remove(li);
+                    let _ = ();
+                }
+            });
+        }
+        let html = crate::sigedit::to_html(&doc);
+        if html != stored {
+            self.cfg.accounts[ai].signature = html;
+        }
+        self.sig_docs.insert(ai, doc);
+    }
+
+    /// The signature editor, over the Settings page: a style, its fields, and the mail as sent.
+    pub(super) fn sig_sheet_ui(&mut self, ctx: &egui::Context, t: f64) {
+        let Some(sheet) = self.sig_sheet.as_ref() else { return };
+        let ai = sheet.ai;
+        if ai >= self.cfg.accounts.len() {
+            self.sig_sheet = None;
+            return;
+        }
+        let pal = self.pal();
+        let email = self.cfg.accounts[ai].email.clone();
+        let screen = ctx.screen_rect();
+        // The dimmed page behind; a click on it does nothing.
+        egui::Area::new(egui::Id::new("sig_scrim")).order(egui::Order::Middle).fixed_pos(screen.min).show(ctx, |ui| {
+            let (r, _) = ui.allocate_exact_size(screen.size(), Sense::click());
+            ui.painter().rect_filled(r, 0.0, Color32::from_black_alpha(60));
+        });
+        let size = vec2((screen.width() - 60.0).min(940.0), (screen.height() - 60.0).min(600.0));
+        let (mut cancel, mut save, mut none) = (false, false, false);
+        if ctx.input(|i| i.key_pressed(Key::Escape)) {
+            cancel = true;
+        }
+        egui::Area::new(egui::Id::new("sig_sheet")).order(egui::Order::Foreground).fixed_pos(screen.center() - size / 2.0).show(ctx, |ui| {
+            let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+            ui.painter().add(egui::epaint::Shadow { offset: vec2(0.0, 18.0), blur: 50.0, spread: 0.0, color: Color32::from_black_alpha(60) }.as_shape(rect, 24.0));
+            ui.painter().rect_filled(rect, 24.0, pal.bg);
+            let line = Stroke::new(1.0, pal.faint);
+            // Header
+            let head = Rect::from_min_size(rect.min, vec2(size.x, 76.0));
+            let mut hu = ui.child_ui(head.shrink2(vec2(28.0, 16.0)), egui::Layout::top_down(egui::Align::Min), None);
+            bold(&mut hu, "Edit signature", 22.0, pal.ink);
+            hu.label(RichText::new(&email).size(13.0).color(pal.muted));
+            let x = Rect::from_center_size(pos2(head.right() - 36.0, head.center().y), Vec2::splat(30.0));
+            let xr = ui.interact(x, egui::Id::new("sig_close"), Sense::click());
+            if xr.hovered() {
+                ui.painter().circle_filled(x.center(), 15.0, pal.hover);
+            }
+            icons::draw(ui.painter(), x.shrink(9.0), Icon::Close, pal.ink);
+            if xr.clicked() {
+                cancel = true;
+            }
+            ui.painter().hline(rect.x_range(), head.bottom(), line);
+            // Footer
+            let foot = Rect::from_min_max(pos2(rect.left(), rect.bottom() - 64.0), rect.max);
+            ui.painter().hline(rect.x_range(), foot.top(), line);
+            // Body: the style and fields on the left, the mail as sent on the right.
+            let body = Rect::from_min_max(pos2(rect.left(), head.bottom()), pos2(rect.right(), foot.top()));
+            let split = body.left() + body.width() * 0.54;
+            ui.painter().rect_filled(Rect::from_min_max(pos2(split, body.top()), body.max), 0.0, pal.hover);
+            ui.painter().vline(split, body.y_range(), line);
+            let left = Rect::from_min_max(body.min, pos2(split, body.bottom())).shrink2(vec2(28.0, 20.0));
+            let mut lu = ui.child_ui(left, egui::Layout::top_down(egui::Align::Min), None);
+            egui::ScrollArea::vertical().id_salt("sig_left").auto_shrink([false, false]).show(&mut lu, |ui| {
+                ui.label(RichText::new("Style").size(12.5).color(pal.muted));
+                ui.add_space(6.0);
+                let styles = [("simple", "Simple", "Name and website"), ("pro", "Business", "Name, role, company, phone"), ("creator", "Creator", "Name, role, links"), ("custom", "Custom", "Write it yourself")];
+                let w = (ui.available_width() - 30.0) / 4.0;
+                let cur = self.sig_sheet.as_ref().map(|s| s.fields.style.clone()).unwrap_or_default();
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 10.0;
+                    for (key, name, desc) in styles {
+                        let (r, resp) = ui.allocate_exact_size(vec2(w, 92.0), Sense::click());
+                        let on = cur == key;
+                        ui.painter().rect_filled(r, 14.0, if on { pal.hover } else { pal.card });
+                        if on {
+                            ui.painter().rect_stroke(r.shrink(0.75), 14.0, Stroke::new(1.5, pal.ink));
+                        } else if resp.hovered() {
+                            ui.painter().rect_stroke(r.shrink(0.5), 14.0, Stroke::new(1.0, pal.faint));
+                        }
+                        let mut cu = ui.child_ui(r.shrink(12.0), egui::Layout::top_down(egui::Align::Min), None);
+                        bold(&mut cu, name, 13.5, pal.ink);
+                        cu.add(egui::Label::new(RichText::new(desc).size(11.5).color(pal.muted)).wrap());
+                        if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                            if let Some(s) = self.sig_sheet.as_mut() {
+                                s.fields.style = key.to_string();
+                            }
+                        }
+                    }
+                });
+                ui.add_space(16.0);
+                if cur == "custom" {
+                    ui.label(RichText::new("Your text · select words, then ⌘B for bold or ⌘K for a link").size(12.5).color(pal.muted));
+                    ui.add_space(6.0);
+                    self.sig_free_editor(ui, ai, t);
+                } else {
+                    ui.label(RichText::new("Details").size(12.5).color(pal.muted));
+                    ui.add_space(6.0);
+                    let Some(s) = self.sig_sheet.as_mut() else { return };
+                    let f = &mut s.fields;
+                    let col = (ui.available_width() - 10.0) / 2.0;
+                    let mut field = |ui: &mut Ui, v: &mut String, hint: &str| {
+                        egui::Frame::none().fill(pal.card).stroke(Stroke::new(1.0, pal.faint)).rounding(10.0).inner_margin(egui::Margin::symmetric(10.0, 7.0)).show(ui, |ui| {
+                            ui.add(egui::TextEdit::singleline(v).frame(false).desired_width(col - 22.0).font(FontId::proportional(14.5)).hint_text(RichText::new(hint).color(pal.muted)));
+                        });
+                    };
+                    let sync::SigFields { name, role, company, website, phone, social, .. } = f;
+                    for (a, ah, b, bh) in [(name, "Name", role, "Role"), (company, "Company", website, "Website"), (phone, "Phone", social, "Social profile link")] {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 10.0;
+                            field(ui, a, ah);
+                            field(ui, b, bh);
+                        });
+                        ui.add_space(4.0);
+                    }
+                }
+            });
+            // The signature the style makes, kept up to date as the fields change.
+            if let Some(s) = self.sig_sheet.as_ref() {
+                if s.fields.style != "custom" {
+                    let html = crate::sigedit::from_fields(&s.fields);
+                    if self.cfg.accounts[ai].signature != html {
+                        self.cfg.accounts[ai].signature = html;
+                    }
+                }
+            }
+            // Right: the mail as it will be sent.
+            let right = Rect::from_min_max(pos2(split, body.top()), body.max).shrink2(vec2(28.0, 20.0));
+            let mut ru = ui.child_ui(right, egui::Layout::top_down(egui::Align::Min), None);
+            ru.label(RichText::new("As sent").size(12.5).color(pal.muted));
+            ru.add_space(6.0);
+            egui::Frame::none().fill(pal.card).rounding(16.0).inner_margin(egui::Margin::symmetric(20.0, 18.0)).show(&mut ru, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(RichText::new("To").size(12.0).color(pal.muted));
+                ui.label(RichText::new("someone@example.com").size(14.0).color(pal.link));
+                ui.add_space(10.0);
+                ui.label(RichText::new("Hi Camille,\nThanks for yesterday, I'll send the files tonight.").size(14.0).color(pal.ink));
+                ui.add_space(12.0);
+                let y = ui.cursor().top();
+                ui.painter().hline(ui.max_rect().x_range(), y, Stroke::new(1.0, pal.faint));
+                ui.add_space(12.0);
+                let sig = self.cfg.accounts[ai].signature.clone();
+                if sig.trim().is_empty() {
+                    ui.label(RichText::new("No signature").size(13.5).color(pal.muted));
+                } else {
+                    crate::sigedit::show(ui, &sig, 14.0, pal.ink, pal.link);
+                }
+            });
+            // Footer buttons.
+            let mut fu = ui.child_ui(foot.shrink2(vec2(28.0, 14.0)), egui::Layout::left_to_right(egui::Align::Center), None);
+            if fu.add(egui::Label::new(RichText::new("Cancel").size(14.5).color(pal.ink)).sense(Sense::click())).clicked() {
+                cancel = true;
+            }
+            fu.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                let r = shape_button(ui, vec2(78.0, 34.0), pal.pill, pal.pill.linear_multiply(0.85), |p, r| {
+                    p.text(r.center(), Align2::CENTER_CENTER, "Save", FontId::proportional(14.5), pal.pill_ink);
+                    p.text(r.center() + vec2(0.5, 0.0), Align2::CENTER_CENTER, "Save", FontId::proportional(14.5), pal.pill_ink);
+                });
+                if r.clicked() {
+                    save = true;
+                }
+                if self.soft_button(ui, None, "No signature").clicked() {
+                    none = true;
+                }
+            });
+        });
+        if cancel {
+            if let Some(s) = self.sig_sheet.take() {
+                self.cfg.accounts[ai].signature = s.before;
+                self.sig_docs.remove(&ai);
+            }
+        } else if save || none {
+            if let Some(s) = self.sig_sheet.take() {
+                if none {
+                    self.cfg.accounts[ai].signature.clear();
+                }
+                self.cfg.accounts[ai].sig_fields = s.fields;
+                self.sig_docs.remove(&ai);
+                match self.save_cfg() {
+                    Ok(()) => self.toast(t, if none { "Signature removed" } else { "Signature saved" }, None),
+                    Err(e) => self.toast(t, format!("Signature not saved: {e}"), None),
+                }
+            }
+        }
+    }
+
     fn page_sync(&mut self, ui: &mut Ui, ctx: &egui::Context, t: f64) {
         let pal = self.pal();
         self.page_header(ui, Icon::Refresh, "Sync", "Choose how often MailChat checks your accounts and how much mail it keeps on this Mac.");
@@ -1348,7 +1606,7 @@ impl App {
 
     fn page_notifications(&mut self, ui: &mut Ui, t: f64) {
         let pal = self.pal();
-        self.page_header(ui, Icon::Sparkle, "Notifications",
+        self.page_header(ui, Icon::Bell, "Notifications",
             "Banners when new mail arrives. macOS has the last word: System Settings \u{2192} Notifications \u{2192} MailChat.");
         let before = self.cfg.notify;
         let mut n = self.cfg.notify;
@@ -1453,7 +1711,7 @@ impl App {
 
     fn page_blocked(&mut self, ui: &mut Ui, t: f64) {
         let pal = self.pal();
-        self.page_header(ui, Icon::Ban, "Blocked Senders", "Mail from these senders is hidden on this Mac.");
+        self.page_header(ui, Icon::Hand, "Blocked Senders", "Mail from these senders is hidden on this Mac.");
         let mut unblock = None;
         let mut add = false;
         card(pal, ui, |ui| {
