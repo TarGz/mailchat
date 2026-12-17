@@ -10,12 +10,20 @@ on:
 
 jobs:
   build:
-    runs-on: macos-26
+    # macos-15 machines are easier to get than macos-26 ones; Apple wants the Xcode 26 SDK, so pick it.
+    runs-on: macos-15
     env:
       ASC_KEY_ID: P47YYFBLK2
       ASC_ISSUER_ID: 00e76b1a-1dc9-409c-be47-f52be062e623
     steps:
       - uses: actions/checkout@v4
+      - name: Use Xcode 26
+        run: |
+          ls -d /Applications/Xcode*.app
+          x=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)
+          test -n "$x" || { echo "No Xcode 26 on this machine"; exit 1; }
+          sudo xcode-select -s "$x"
+          xcodebuild -version
       - name: Make the Xcode project
         run: brew install xcodegen && cd ios && xcodegen
       - name: Build for the iPhone simulator
