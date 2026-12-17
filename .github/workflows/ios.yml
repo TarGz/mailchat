@@ -1,7 +1,8 @@
 name: iPhone
 
-# Builds the iPhone app (ios/) to check it compiles. No signing yet: TestFlight comes once
-# the Apple Developer account is active.
+# Builds the iPhone app (ios/): a simulator build kept as MailChat-simulator.zip (for Appetize),
+# then a signed build sent to TestFlight. Signing is automatic with the App Store Connect API key:
+# its .p8 is the ASC_KEY_P8 secret; the key ID and issuer ID below are not secret on their own.
 on:
   push:
     paths: ["ios/**", ".github/workflows/ios.yml"]
@@ -30,3 +31,41 @@ jobs:
         with:
           name: MailChat-simulator
           path: MailChat-simulator.zip
+
+  testflight:
+    needs: build
+    runs-on: macos-15
+    env:
+      ASC_KEY_ID: 7W8HD3G3H9
+      ASC_ISSUER_ID: 00e76b1a-1dc9-409c-be47-f52be062e623
+    steps:
+      - uses: actions/checkout@v4
+      - name: Make the Xcode project
+        run: brew install xcodegen && cd ios && xcodegen
+      - name: Write the API key
+        env:
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        run: |
+          test -n "$ASC_KEY_P8" || { echo "The ASC_KEY_P8 secret is missing"; exit 1; }
+          printf '%s' "$ASC_KEY_P8" > "$RUNNER_TEMP/key.p8"
+      - name: Archive, sign and send to TestFlight
+        run: |
+          cd ios
+          AUTH="-allowProvisioningUpdates -authenticationKeyPath $RUNNER_TEMP/key.p8 -authenticationKeyID $ASC_KEY_ID -authenticationKeyIssuerID $ASC_ISSUER_ID"
+          xcodebuild -project MailChat.xcodeproj -scheme MailChat -configuration Release \
+            -destination 'generic/platform=iOS' -archivePath build/MailChat.xcarchive \
+            CURRENT_PROJECT_VERSION=$GITHUB_RUN_NUMBER $AUTH archive | tail -40
+          test ${PIPESTATUS[0]} -eq 0
+          cat > build/export.plist <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>method</key><string>app-store-connect</string>
+            <key>destination</key><string>upload</string>
+            <key>teamID</key><string>NQ6T2243BD</string>
+            <key>signingStyle</key><string>automatic</string>
+          </dict></plist>
+          PLIST
+          xcodebuild -exportArchive -archivePath build/MailChat.xcarchive -exportOptionsPlist build/export.plist \
+            -exportPath build/export $AUTH | tail -40
+          test ${PIPESTATUS[0]} -eq 0

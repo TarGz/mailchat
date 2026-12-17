@@ -12,6 +12,9 @@ This file tracks feature requests in the repo. Keep it up to date so any agent w
 
 ## Open
 
+### iPhone et Mac : login via Bitwarden et Face ID / Touch ID
+iPhone : Associated Domain + AASA (Team ID). Mac (egui, pas d'AutoFill) : Touch ID sur le mot de passe MailChat.
+
 ### Touch ID au lieu des mots de passe
 Ne plus taper le mot de passe du trousseau à chaque mise à jour : Touch ID à la place.
 
