@@ -1,8 +1,16 @@
 // MailChat version. Must match `version` in app/Cargo.toml, which the binary reads.
 // Every commit bumps both together and adds an entry at the top of CHANGELOG.
-const VERSION = "0.22.0";
+const VERSION = "0.23.0";
 
 const CHANGELOG = [
+  {
+    version: "0.23.0",
+    date: "2026-12-17",
+    changes: [
+      "iPhone: add a mailbox (Settings → Mailboxes → Add Mailbox, or Add a Mailbox on an empty inbox); the server tries the password, finds the IMAP server, and fetches the mail",
+      "iPhone: Server settings (IMAP server, port, username) for addresses the server can't guess; app password hint for Gmail, iCloud and Yahoo",
+    ],
+  },
   {
     version: "0.22.0",
     date: "2026-12-17",

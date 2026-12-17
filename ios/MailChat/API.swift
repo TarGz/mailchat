@@ -61,6 +61,15 @@ enum API {
         return t.token
     }
 
+    /// Add a mailbox to the account. The server tries the password before keeping it,
+    /// and guesses the IMAP server from the address when host is empty.
+    static func addMailbox(token: String, email: String, password: String, host: String, port: Int, username: String) async throws {
+        var b: [String: Any] = ["email": email, "password": password, "port": port]
+        if !host.isEmpty { b["host"] = host }
+        if !username.isEmpty { b["username"] = username }
+        let _: [String: Int64] = try await call("POST", "/api/mailboxes", token: token, body: try JSONSerialization.data(withJSONObject: b))
+    }
+
     static func signOut(token: String) async {
         let _: [String: Bool]? = try? await call("POST", "/api/logout", token: token, body: nil)
     }

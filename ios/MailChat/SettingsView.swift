@@ -185,7 +185,14 @@ struct MailboxesPage: View {
                         .padding(.horizontal, 18).padding(.vertical, 12)
                     }
                 }
-                Note(text: "To add a mailbox or change its password, use MailChat on your Mac: Settings → Accounts.")
+                Group2 {
+                    NavigationLink(value: Route.addMailbox) {
+                        Cell(icon: "plus", tint: pal.ink, bg: pal.soft, title: "Add Mailbox")
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.top, 14)
+                Note(text: "To change a mailbox's password, use MailChat on your Mac: Settings → Accounts.")
             }
         }
     }
@@ -276,5 +283,115 @@ struct AppearancePage: View {
         }
         .buttonStyle(.plain)
         .frame(maxWidth: .infinity)
+    }
+}
+
+/// Add a mailbox: the address and its password. The server tries them, then fetches the mail.
+struct AddMailboxPage: View {
+    @Environment(Session.self) private var session
+    @Environment(Store.self) private var store
+    @Environment(\.pal) private var pal
+    @Environment(\.dismiss) private var dismiss
+    @State private var email = ""
+    @State private var password = ""
+    @State private var host = ""
+    @State private var port = "993"
+    @State private var username = ""
+    @State private var server = false
+    @State private var busy = false
+    @State private var error: String?
+
+    /// Some providers want an app password, not the account's own.
+    private var hint: String? {
+        let d = email.lowercased().split(separator: "@").last.map(String.init) ?? ""
+        if ["gmail.com", "googlemail.com"].contains(d) { return "Gmail needs an app password: myaccount.google.com → Security → App passwords." }
+        if ["icloud.com", "me.com", "mac.com"].contains(d) { return "iCloud needs an app password: account.apple.com → Sign-In and Security → App-Specific Passwords." }
+        if ["yahoo.com", "yahoo.fr"].contains(d) { return "Yahoo needs an app password: Account Security → Generate app password." }
+        return nil
+    }
+
+    var body: some View {
+        Page(title: "Add Mailbox") {
+            ScrollView {
+                VStack(spacing: 0) {
+                    SectionHead(text: "Your mailbox")
+                    Group2 {
+                        field("Email") {
+                            TextField("you@example.com", text: $email)
+                                .keyboardType(.emailAddress).textContentType(.emailAddress)
+                                .textInputAutocapitalization(.never).autocorrectionDisabled()
+                        }
+                        Hairline(inset: 18)
+                        field("Password") { SecureField("The mailbox's password", text: $password) }
+                    }
+                    if let hint { Note(text: hint) }
+
+                    Button { withAnimation(.snappy) { server.toggle() } } label: {
+                        HStack {
+                            Text("Server settings").font(.system(size: 13, weight: .semibold))
+                            Image(systemName: "chevron.down").font(.system(size: 11, weight: .bold)).rotationEffect(.degrees(server ? 180 : 0))
+                            Spacer()
+                        }
+                        .foregroundStyle(pal.muted).padding(.horizontal, 26).padding(.top, 22).padding(.bottom, 9)
+                    }
+                    if server {
+                        Group2 {
+                            field("IMAP server") {
+                                TextField("Found from the address", text: $host)
+                                    .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+                            }
+                            Hairline(inset: 18)
+                            field("Port") { TextField("993", text: $port).keyboardType(.numberPad) }
+                            Hairline(inset: 18)
+                            field("Username") {
+                                TextField("Same as the email", text: $username)
+                                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+                            }
+                        }
+                    }
+
+                    if let error {
+                        Label(error, systemImage: "exclamationmark.circle.fill").font(.callout).foregroundStyle(pal.red)
+                            .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 26).padding(.top, 14)
+                    }
+
+                    PillButton(title: busy ? "Checking…" : "Add Mailbox", height: 52, action: add)
+                        .disabled(busy || !email.contains("@") || password.isEmpty)
+                        .opacity(email.contains("@") && !password.isEmpty ? 1 : 0.4)
+                        .padding(.horizontal, 12).padding(.top, 24)
+                    Note(text: "The MailChat server keeps the password encrypted and fetches this mailbox every 3 minutes. Your other devices get it too.")
+                }
+                .padding(.bottom, 40)
+            }
+            .scrollDismissesKeyboard(.interactively)
+        }
+    }
+
+    private func field<C: View>(_ label: String, @ViewBuilder _ content: () -> C) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(label).font(.system(size: 12.5, weight: .semibold)).foregroundStyle(pal.muted)
+            content().font(.system(size: 16.5)).foregroundStyle(pal.ink)
+        }
+        .padding(.horizontal, 18).padding(.vertical, 11)
+    }
+
+    private func add() {
+        guard let token = session.token else { return }
+        busy = true
+        error = nil
+        Task {
+            do {
+                try await API.addMailbox(token: token, email: email.trimmingCharacters(in: .whitespaces), password: password,
+                                         host: host.trimmingCharacters(in: .whitespaces), port: Int(port) ?? 993,
+                                         username: username.trimmingCharacters(in: .whitespaces))
+                try? await store.load(token: token)
+                store.toast = Toast(text: "Mailbox added. Your mail arrives in a few minutes.")
+                dismiss()
+            } catch {
+                self.error = error.localizedDescription
+                if error.localizedDescription.contains("IMAP server") { withAnimation { server = true } }
+            }
+            busy = false
+        }
     }
 }

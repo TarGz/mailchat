@@ -50,6 +50,7 @@ struct InboxView: View {
         case .settings: SettingsView()
         case .account: AccountPage()
         case .mailboxes: MailboxesPage()
+        case .addMailbox: AddMailboxPage()
         case .signatures: SignaturesPage()
         case let .signature(email): SignatureEditor(email: email)
         case .appearance: AppearancePage()
@@ -78,7 +79,14 @@ struct InboxView: View {
             .padding(.horizontal, 22).padding(.top, 22).padding(.bottom, 6)
 
             List {
-                if list.isEmpty {
+                if store.mailboxes.isEmpty && !store.loading && store.error == nil {
+                    VStack(spacing: 0) {
+                        EmptyState(icon: "tray.and.arrow.down", title: "Add your first mailbox", text: "MailChat reads your mail from it every 3 minutes.")
+                        PillButton(title: "Add a Mailbox", icon: "plus", height: 52) { router.path.append(Route.addMailbox) }
+                            .padding(.horizontal, 40)
+                    }
+                    .plainRow(pal)
+                } else if list.isEmpty {
                     EmptyState(icon: tab == .starred ? "star" : "checkmark",
                                title: store.loading ? "Loading…" : (store.error != nil ? "Couldn't load your mail" : (tab == .starred ? "No starred mail" : "All done")),
                                text: store.error ?? (tab == .starred ? "Star a mail to keep it here." : "Nothing left here."))
