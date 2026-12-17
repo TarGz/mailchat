@@ -28,6 +28,7 @@ pub struct Out {
 pub fn send(imap: &Imap, password: &str, m: &Out) -> Result<(), String> {
     use lettre::message::header::ContentType;
     use lettre::transport::smtp::authentication::Credentials;
+    use lettre::transport::smtp::client::{Tls, TlsParameters};
     use lettre::Transport;
     let from: lettre::message::Mailbox = m.from.parse().map_err(|e| format!("Your address “{}” isn't valid ({e})", m.from))?;
     let mut b = lettre::Message::builder().from(from).subject(m.subject.clone());
@@ -37,9 +38,12 @@ pub fn send(imap: &Imap, password: &str, m: &Out) -> Result<(), String> {
     }
     let msg = b.header(ContentType::TEXT_PLAIN).body(m.text.clone()).map_err(|e| e.to_string())?;
     let (host, port) = smtp_for(&imap.host);
-    let builder = if port == 465 { lettre::SmtpTransport::relay(&host) } else { lettre::SmtpTransport::starttls_relay(&host) }
-        .map_err(|e| format!("Outgoing server {host}: {e}"))?;
-    let transport = builder
+    // Talk to the address that answers, IPv4 first (from this server, IPv6 to some mail hosts
+    // hangs), and still check the certificate against the host name.
+    let ip = reachable(&host, port)?;
+    let tls = TlsParameters::new(host.clone()).map_err(|e| format!("Outgoing server {host}: {e}"))?;
+    let transport = lettre::SmtpTransport::builder_dangerous(ip.to_string())
+        .tls(if port == 465 { Tls::Wrapper(tls) } else { Tls::Required(tls) })
         .port(port)
         .credentials(Credentials::new(imap.username.clone(), password.to_string()))
         .timeout(Some(std::time::Duration::from_secs(30)))
@@ -75,4 +79,19 @@ fn sent_box(s: &mut imap::Session<native_tls::TlsStream<std::net::TcpStream>>) -
             WORDS.contains(&full.rsplit(|c| c == '/' || c == '.').next().unwrap_or(&full))
         })
         .map(|n| n.name().to_string())
+}
+
+/// The first address of the host that takes a connection within 5 s, IPv4 ones first.
+fn reachable(host: &str, port: u16) -> Result<std::net::IpAddr, String> {
+    use std::net::ToSocketAddrs;
+    let mut addrs: Vec<std::net::SocketAddr> = (host, port).to_socket_addrs().map_err(|e| format!("Couldn't find {host}: {e}"))?.collect();
+    addrs.sort_by_key(|a| a.is_ipv6());
+    let mut last = "no address".to_string();
+    for a in addrs {
+        match std::net::TcpStream::connect_timeout(&a, std::time::Duration::from_secs(5)) {
+            Ok(_) => return Ok(a.ip()),
+            Err(e) => last = format!("{a}: {e}"),
+        }
+    }
+    Err(format!("Couldn't reach {host}:{port} — {last}"))
 }
