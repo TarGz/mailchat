@@ -130,10 +130,20 @@ struct SettingsView: View {
                         }
                         .buttonStyle(.plain)
                     }
+                    Text(appVersion).font(.system(size: 13)).foregroundStyle(pal.muted)
+                        .frame(maxWidth: .infinity).padding(.top, 22)
                 }
                 .padding(.bottom, 40)
             }
         }
+    }
+
+    /// "MailChat 0.1.0 (15)": the version, then the build number TestFlight shows.
+    private var appVersion: String {
+        let info = Bundle.main.infoDictionary
+        let v = info?["CFBundleShortVersionString"] as? String ?? "?"
+        let b = info?["CFBundleVersion"] as? String ?? "?"
+        return "MailChat \(v) (\(b))"
     }
 
     private var kindsLabel: String {

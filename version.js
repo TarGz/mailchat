@@ -1,8 +1,13 @@
 // MailChat version. Must match `version` in app/Cargo.toml, which the binary reads.
 // Every commit bumps both together and adds an entry at the top of CHANGELOG.
-const VERSION = "0.28.0";
+const VERSION = "0.28.1";
 
 const CHANGELOG = [
+  {
+    version: "0.28.1",
+    date: "2026-12-17",
+    changes: ["iPhone: the app's version and build number at the bottom of Settings"],
+  },
   {
     version: "0.28.0",
     date: "2026-12-17",
