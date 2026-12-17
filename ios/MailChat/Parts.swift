@@ -1,0 +1,217 @@
+import SwiftUI
+
+/// A round badge with the sender's initial, coloured from the name, and the mailbox's letter.
+struct AvatarView: View {
+    @Environment(\.pal) private var pal
+    let name: String
+    var badge: (letter: String, color: Color)?
+    var size: CGFloat = 46
+
+    var body: some View {
+        let hue = Double((name.lowercased().stableHash % 360 + 360) % 360) / 360
+        Circle()
+            .fill(Color(hue: hue, saturation: pal.dark ? 0.35 : 0.13, brightness: pal.dark ? 0.32 : 0.97))
+            .frame(width: size, height: size)
+            .overlay(
+                Text(String(name.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters)).prefix(1)).uppercased())
+                    .font(.system(size: size * 0.4, weight: .semibold))
+                    .foregroundStyle(Color(hue: hue, saturation: 0.5, brightness: pal.dark ? 0.9 : 0.38))
+            )
+            .overlay(alignment: .bottomTrailing) {
+                if let badge {
+                    Text(badge.letter)
+                        .font(.system(size: 9, weight: .heavy))
+                        .foregroundStyle(badge.color)
+                        .frame(width: 18, height: 18)
+                        .background(pal.card, in: RoundedRectangle(cornerRadius: 6))
+                        .shadow(color: .black.opacity(0.18), radius: 1.5, y: 1)
+                        .offset(x: 3, y: 3)
+                }
+            }
+    }
+}
+
+extension String {
+    /// The same number on every launch (Swift's hashValue changes per run).
+    var stableHash: Int { unicodeScalars.reduce(5381) { ($0 &* 33) &+ Int($1.value) } }
+}
+
+/// The text with the searched words marked.
+func highlighted(_ s: String, _ q: String, mark: Color) -> AttributedString {
+    var a = AttributedString(s)
+    for w in q.split(separator: " ") where !w.isEmpty {
+        if let r = a.range(of: String(w), options: .caseInsensitive) { a[r].backgroundColor = mark }
+    }
+    return a
+}
+
+/// One line of a list: avatar, sender, time, subject (and, in search, the preview).
+struct MailRow: View {
+    @Environment(\.pal) private var pal
+    @Environment(Store.self) private var store
+    let m: Mail
+    var query = ""
+
+    var body: some View {
+        let mark = pal.dark ? Color(hex: 0x6B5418) : Color(hex: 0xFCE3A6)
+        HStack(alignment: .top, spacing: 12) {
+            AvatarView(name: m.who, badge: (store.letter(m.mailboxId), store.color(m.mailboxId)))
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    (Text(highlighted(m.who, query, mark: mark))
+                        + Text(m.count > 1 ? " · \(m.count)" : "").font(.system(size: 14)).foregroundStyle(pal.muted))
+                        .font(.system(size: 16.5, weight: m.unread ? .semibold : .regular))
+                        .foregroundStyle(pal.ink)
+                        .lineLimit(1)
+                    Spacer(minLength: 6)
+                    if m.starred { Image(systemName: "star.fill").font(.system(size: 11)).foregroundStyle(pal.amber) }
+                    Text(m.date.shortLabel).font(.system(size: 13)).monospacedDigit().foregroundStyle(pal.muted)
+                }
+                Text(highlighted(m.subject.isEmpty ? "(no subject)" : m.subject, query, mark: mark))
+                    .font(.system(size: 15.5, weight: m.unread ? .medium : .regular))
+                    .foregroundStyle(m.unread ? pal.ink : pal.muted)
+                    .lineLimit(1)
+                if !query.isEmpty {
+                    Text(highlighted(m.preview, query, mark: mark)).font(.system(size: 14)).foregroundStyle(pal.muted).lineLimit(1)
+                }
+            }
+        }
+        .padding(.vertical, 11)
+        .padding(.leading, 26)
+        .padding(.trailing, 20)
+        .overlay(alignment: .topLeading) {
+            if m.unread { Circle().fill(pal.rust).frame(width: 8, height: 8).padding(.leading, 10).padding(.top, 30) }
+        }
+        .contentShape(Rectangle())
+    }
+}
+
+/// Swipe left: archive. Swipe right: spam. A full swipe does it.
+struct MailSwipes: ViewModifier {
+    @Environment(\.pal) private var pal
+    @Environment(Store.self) private var store
+    @Environment(Session.self) private var session
+    let m: Mail
+
+    func body(content: Content) -> some View {
+        content
+            .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                Button { store.archive(m, token: session.token) } label: { Label("Archive", systemImage: "archivebox") }.tint(pal.green)
+            }
+            .swipeActions(edge: .leading, allowsFullSwipe: true) {
+                Button { store.spam(m, token: session.token) } label: { Label("Spam", systemImage: "xmark.octagon") }.tint(pal.red)
+            }
+    }
+}
+
+/// The toast at the bottom: what just happened, and Undo.
+struct ToastView: View {
+    @Environment(\.pal) private var pal
+    let toast: Toast
+    let close: () -> Void
+
+    var body: some View {
+        HStack(spacing: 16) {
+            Text(toast.text).font(.system(size: 14.5))
+            if let undo = toast.undo {
+                Button("Undo") { undo(); close() }.fontWeight(.semibold).foregroundStyle(pal.dark ? pal.rust : Color(hex: 0xFFB59F))
+            }
+        }
+        .foregroundStyle(pal.pillInk)
+        .padding(.vertical, 12)
+        .padding(.leading, 18)
+        .padding(.trailing, toast.undo == nil ? 18 : 14)
+        .background(pal.pill, in: Capsule())
+        .shadow(color: .black.opacity(0.25), radius: 15, y: 10)
+    }
+}
+
+/// Where a list goes when it is empty.
+struct EmptyState: View {
+    @Environment(\.pal) private var pal
+    let icon: String
+    let title: String
+    let text: String
+
+    var body: some View {
+        VStack(spacing: 6) {
+            Image(systemName: icon).font(.system(size: 26)).foregroundStyle(pal.ink)
+                .frame(width: 64, height: 64).background(pal.soft, in: RoundedRectangle(cornerRadius: 22)).padding(.bottom, 10)
+            Text(title).font(.system(size: 17, weight: .semibold)).foregroundStyle(pal.ink)
+            Text(text).font(.system(size: 15)).foregroundStyle(pal.muted).multilineTextAlignment(.center)
+        }
+        .padding(.horizontal, 34)
+        .padding(.vertical, 70)
+        .frame(maxWidth: .infinity)
+    }
+}
+
+/// A grouped white card of rows, as in Settings.
+struct Group2<C: View>: View {
+    @Environment(\.pal) private var pal
+    @ViewBuilder let content: C
+    var body: some View {
+        VStack(spacing: 0) { content }
+            .background(pal.card, in: RoundedRectangle(cornerRadius: 26))
+            .padding(.horizontal, 12)
+    }
+}
+
+struct SectionHead: View {
+    @Environment(\.pal) private var pal
+    let text: String
+    var body: some View {
+        Text(text).font(.system(size: 13, weight: .semibold)).foregroundStyle(pal.muted)
+            .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 26).padding(.top, 22).padding(.bottom, 9)
+    }
+}
+
+struct Note: View {
+    @Environment(\.pal) private var pal
+    let text: String
+    var body: some View {
+        Text(text).font(.system(size: 13)).foregroundStyle(pal.muted).lineSpacing(2)
+            .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 26).padding(.top, 10)
+    }
+}
+
+/// A Settings row: coloured icon, title, detail, value, chevron.
+struct Cell: View {
+    @Environment(\.pal) private var pal
+    let icon: String
+    let tint: Color
+    let bg: Color
+    let title: String
+    var detail: String?
+    var value: String?
+    var chevron = true
+    var dot = false
+
+    var body: some View {
+        HStack(spacing: 14) {
+            Image(systemName: icon).font(.system(size: 17, weight: .medium)).foregroundStyle(tint)
+                .frame(width: 38, height: 38).background(bg, in: RoundedRectangle(cornerRadius: 12))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.system(size: 16.5)).foregroundStyle(pal.ink)
+                if let detail {
+                    HStack(spacing: 6) {
+                        if dot { Circle().fill(Color(hex: 0x34A853)).frame(width: 7, height: 7) }
+                        Text(detail).font(.system(size: 13)).foregroundStyle(pal.muted)
+                    }
+                }
+            }
+            Spacer(minLength: 8)
+            if let value { Text(value).font(.system(size: 15)).foregroundStyle(pal.muted) }
+            if chevron { Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold)).foregroundStyle(pal.muted.opacity(0.6)) }
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 12)
+        .contentShape(Rectangle())
+    }
+}
+
+struct Hairline: View {
+    @Environment(\.pal) private var pal
+    var inset: CGFloat = 70
+    var body: some View { Rectangle().fill(pal.faint).frame(height: 1).padding(.leading, inset).padding(.trailing, 18) }
+}

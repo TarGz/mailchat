@@ -1,0 +1,54 @@
+import SwiftUI
+
+@main
+struct MailChatApp: App {
+    @State private var session = Session()
+    @State private var store = Store()
+    @State private var router = Router()
+    @State private var look = Appearance()
+
+    var body: some Scene {
+        WindowGroup {
+            Root()
+                .environment(session)
+                .environment(store)
+                .environment(router)
+                .environment(look)
+                .preferredColorScheme(look.scheme)
+        }
+    }
+}
+
+/// Sign-in or the app, in the chosen look, with the toast on top.
+struct Root: View {
+    @Environment(Session.self) private var session
+    @Environment(Store.self) private var store
+    @Environment(Router.self) private var router
+    @Environment(Appearance.self) private var look
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        @Bindable var router = router
+        let pal = look.palette(scheme)
+        ZStack(alignment: .bottom) {
+            if session.token != nil { InboxView() } else { SignInView() }
+            if let t = store.toast {
+                ToastView(toast: t) { withAnimation { store.toast = nil } }
+                    .padding(.bottom, 92)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .id(t.id)
+                    .task(id: t.id) {
+                        try? await Task.sleep(for: .seconds(2.8))
+                        if store.toast?.id == t.id { withAnimation { store.toast = nil } }
+                    }
+            }
+        }
+        .animation(.snappy, value: store.toast?.id)
+        .environment(\.pal, pal)
+        .tint(pal.ink)
+        .fullScreenCover(item: $router.draft) { d in
+            ComposeView(draft: d).environment(\.pal, pal)
+        }
+        .onChange(of: session.token) { _, t in if t == nil { router.path = NavigationPath() } }
+    }
+}

@@ -1,0 +1,280 @@
+import SwiftUI
+
+/// A page under Settings: back button, title, content.
+struct Page<C: View>: View {
+    @Environment(\.pal) private var pal
+    @Environment(\.dismiss) private var dismiss
+    let title: String
+    var subtitle: String?
+    var trailing: (label: String, action: () -> Void)?
+    @ViewBuilder let content: C
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                RoundButton(icon: "chevron.left") { dismiss() }
+                Spacer()
+                VStack(spacing: 1) {
+                    Text(title).font(.system(size: 17, weight: .semibold)).foregroundStyle(pal.ink)
+                    if let subtitle { Text(subtitle).font(.system(size: 12.5, weight: .medium)).foregroundStyle(pal.muted) }
+                }
+                Spacer()
+                if let trailing {
+                    Button(trailing.label, action: trailing.action)
+                        .font(.system(size: 15.5, weight: .semibold)).foregroundStyle(pal.ink)
+                        .padding(.horizontal, 18).frame(height: 44).background(pal.card, in: Capsule()).cardShadow(pal)
+                } else {
+                    Color.clear.frame(width: 48, height: 48)
+                }
+            }
+            .padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 4)
+            content
+        }
+        .background(pal.paper.ignoresSafeArea())
+        .toolbar(.hidden, for: .navigationBar)
+    }
+}
+
+struct SettingsView: View {
+    @Environment(Session.self) private var session
+    @Environment(Store.self) private var store
+    @Environment(Appearance.self) private var look
+    @Environment(\.pal) private var pal
+    @AppStorage("notify") private var notify = true
+
+    var body: some View {
+        Page(title: "Settings") {
+            ScrollView {
+                VStack(spacing: 0) {
+                    NavigationLink(value: Route.account) {
+                        HStack(spacing: 14) {
+                            AvatarView(name: session.email ?? "?", size: 52)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(displayName).font(.system(size: 18, weight: .semibold)).foregroundStyle(pal.ink)
+                                Text("MailChat account · \(session.email ?? "")").font(.system(size: 13.5)).foregroundStyle(pal.muted).lineLimit(1)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold)).foregroundStyle(pal.muted.opacity(0.6))
+                        }
+                        .padding(.horizontal, 18).padding(.vertical, 16)
+                        .background(pal.card, in: RoundedRectangle(cornerRadius: 26))
+                        .padding(.horizontal, 12).padding(.top, 10)
+                    }
+                    .buttonStyle(.plain)
+
+                    SectionHead(text: "Mail")
+                    Group2 {
+                        NavigationLink(value: Route.mailboxes) {
+                            Cell(icon: "tray.2", tint: pal.ink, bg: pal.soft, title: "Mailboxes", detail: "The addresses you read here", value: "\(store.mailboxes.count)")
+                        }
+                        Hairline()
+                        NavigationLink(value: Route.signatures) {
+                            Cell(icon: "signature", tint: Color(hex: 0x13838F), bg: Color(hex: 0x13838F).opacity(0.13), title: "Signatures")
+                        }
+                        Hairline()
+                        Cell(icon: "arrow.triangle.2.circlepath", tint: pal.green, bg: pal.greenBg, title: "Sync", detail: "The server fetches every 3 minutes", chevron: false)
+                    }
+                    .buttonStyle(.plain)
+
+                    SectionHead(text: "This iPhone")
+                    Group2 {
+                        HStack(spacing: 14) {
+                            Image(systemName: "bell").font(.system(size: 17, weight: .medium)).foregroundStyle(pal.rust)
+                                .frame(width: 38, height: 38).background(pal.rustBg, in: RoundedRectangle(cornerRadius: 12))
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("New mail notifications").font(.system(size: 16.5)).foregroundStyle(pal.ink)
+                                Text("People only").font(.system(size: 13)).foregroundStyle(pal.muted)
+                            }
+                            Spacer()
+                            Toggle("", isOn: $notify).labelsHidden()
+                        }
+                        .padding(.horizontal, 18).padding(.vertical, 12)
+                        Hairline()
+                        NavigationLink(value: Route.appearance) {
+                            Cell(icon: "sun.max", tint: Color(hex: 0x9A7212), bg: Color(hex: 0x9A7212).opacity(0.14), title: "Appearance", value: look.label)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.bottom, 40)
+            }
+        }
+    }
+
+    private var displayName: String {
+        let local = (session.email ?? "").split(separator: "@").first.map(String.init) ?? ""
+        return local.split(whereSeparator: { $0 == "." || $0 == "_" }).map { $0.prefix(1).uppercased() + $0.dropFirst() }.joined(separator: " ")
+    }
+}
+
+/// The MailChat account: who signs in, where the mailboxes are kept, Sign Out.
+struct AccountPage: View {
+    @Environment(Session.self) private var session
+    @Environment(Store.self) private var store
+    @Environment(\.pal) private var pal
+    @State private var confirm = false
+
+    var body: some View {
+        Page(title: "MailChat Account") {
+            ScrollView {
+                VStack(spacing: 0) {
+                    VStack(spacing: 10) {
+                        AvatarView(name: session.email ?? "?", size: 84)
+                        Text(session.email ?? "").font(.system(size: 18, weight: .semibold)).foregroundStyle(pal.ink)
+                    }
+                    .padding(.top, 18).padding(.bottom, 8)
+                    SectionHead(text: "Signed in")
+                    Group2 {
+                        kv("Server", "mailchat.terraz.org")
+                        Hairline(inset: 18)
+                        kv("Mailboxes kept", "\(store.mailboxes.count), passwords encrypted")
+                        Hairline(inset: 18)
+                        kv("This iPhone", "Connected")
+                    }
+                    Note(text: "This is the account you sign in to MailChat with. It keeps your mailboxes, so every device you sign in on gets them. Change its password in MailChat on your Mac.")
+                    Group2 {
+                        Button { confirm = true } label: {
+                            Text("Sign Out").font(.system(size: 16.5, weight: .semibold)).foregroundStyle(pal.red)
+                                .frame(maxWidth: .infinity).padding(.vertical, 15)
+                        }
+                    }
+                    .padding(.top, 24)
+                }
+                .padding(.bottom, 40)
+            }
+        }
+        .confirmationDialog("Sign out of MailChat? Your mail leaves this iPhone. It stays on the server and your Mac.", isPresented: $confirm, titleVisibility: .visible) {
+            Button("Sign Out", role: .destructive) { Task { await session.signOut() } }
+        }
+    }
+
+    private func kv(_ k: String, _ v: String) -> some View {
+        HStack {
+            Text(k).foregroundStyle(pal.ink)
+            Spacer()
+            Text(v).foregroundStyle(pal.muted).multilineTextAlignment(.trailing)
+        }
+        .font(.system(size: 16)).padding(.horizontal, 18).padding(.vertical, 14)
+    }
+}
+
+/// The addresses read in MailChat, and how the server fetches them.
+struct MailboxesPage: View {
+    @Environment(Store.self) private var store
+    @Environment(\.pal) private var pal
+
+    var body: some View {
+        Page(title: "Mailboxes") {
+            ScrollView {
+                SectionHead(text: "The addresses you read in MailChat")
+                Group2 {
+                    ForEach(Array(store.mailboxes.enumerated()), id: \.element.id) { i, b in
+                        if i > 0 { Hairline() }
+                        HStack(spacing: 14) {
+                            Text(store.letter(b.id)).font(.system(size: 15, weight: .heavy)).foregroundStyle(.white)
+                                .frame(width: 38, height: 38).background(store.color(b.id), in: RoundedRectangle(cornerRadius: 12))
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(b.email).font(.system(size: 16.5)).foregroundStyle(pal.ink)
+                                HStack(spacing: 6) {
+                                    Circle().fill(b.status == "ok" ? Color(hex: 0x34A853) : pal.red).frame(width: 7, height: 7)
+                                    Text(state(b)).font(.system(size: 13)).foregroundStyle(pal.muted)
+                                }
+                            }
+                            Spacer()
+                        }
+                        .padding(.horizontal, 18).padding(.vertical, 12)
+                    }
+                }
+                Note(text: "To add a mailbox or change its password, use MailChat on your Mac: Settings → Accounts.")
+            }
+        }
+    }
+
+    private func state(_ b: API.Mailbox) -> String {
+        switch b.status {
+        case "ok": b.last_sync.map { "Fetched " + Date(timeIntervalSince1970: TimeInterval($0)).formatted(date: .omitted, time: .shortened) + " by the server" } ?? "First fetch on its way"
+        case "auth_failed": "Password refused" + (b.last_error.map { ": \($0)" } ?? "")
+        default: "Fetching fails" + (b.last_error.map { ": \($0)" } ?? "")
+        }
+    }
+}
+
+/// Automatic (follows the iPhone), Light or Dark, and which light and dark background.
+struct AppearancePage: View {
+    @Environment(Appearance.self) private var look
+    @Environment(\.pal) private var pal
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        Page(title: "Appearance") {
+            ScrollView {
+                VStack(spacing: 0) {
+                    SectionHead(text: "Mode")
+                    HStack(spacing: 0) {
+                        seg(.auto, "Automatic", "circle.lefthalf.filled")
+                        seg(.light, "Light", "sun.max")
+                        seg(.dark, "Dark", "moon")
+                    }
+                    .padding(4).background(pal.soft, in: RoundedRectangle(cornerRadius: 16)).padding(.horizontal, 12)
+                    Note(text: look.mode == .auto ? "Follows your iPhone: light by day, dark at night." : look.mode == .light ? "Always light, whatever your iPhone does." : "Always dark, whatever your iPhone does.")
+                    if look.mode != .dark {
+                        SectionHead(text: look.mode == .auto ? "When light" : "Light theme")
+                        HStack(spacing: 12) {
+                            ForEach(Appearance.lights, id: \.0) { n, hex in theme(n, hex, dark: false, on: look.light == n) { look.light = n } }
+                        }
+                        .padding(.horizontal, 12)
+                    }
+                    if look.mode != .light {
+                        SectionHead(text: look.mode == .auto ? "When dark" : "Dark theme")
+                        HStack(spacing: 12) {
+                            ForEach(Appearance.darks, id: \.0) { n, hex in theme(n, hex, dark: true, on: look.dark == n) { look.dark = n } }
+                            Color.clear.frame(maxWidth: .infinity, maxHeight: 1)
+                        }
+                        .padding(.horizontal, 12)
+                    }
+                }
+                .padding(.bottom, 40)
+            }
+        }
+    }
+
+    private func seg(_ m: AppearanceMode, _ label: String, _ icon: String) -> some View {
+        Button { withAnimation(.snappy) { look.mode = m } } label: {
+            HStack(spacing: 6) { Image(systemName: icon).font(.system(size: 14)); Text(label) }
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(look.mode == m ? pal.ink : pal.muted)
+                .frame(maxWidth: .infinity, minHeight: 40)
+                .background(look.mode == m ? pal.card : .clear, in: RoundedRectangle(cornerRadius: 12))
+                .shadow(color: .black.opacity(look.mode == m ? 0.12 : 0), radius: 2, y: 1)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func theme(_ name: String, _ hex: UInt32, dark: Bool, on: Bool, pick: @escaping () -> Void) -> some View {
+        let card = dark ? Color(hex: 0x1C1C1F) : .white, line = dark ? Color(hex: 0x3A3A40) : Color(hex: 0xE8E7E3), ink = dark ? Color(hex: 0xF2F2F4) : Color(hex: 0x1D1D1F)
+        return Button(action: { withAnimation(.snappy) { pick() } }) {
+            VStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Capsule().fill(ink.opacity(0.85)).frame(width: 34, height: 9)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Capsule().fill(ink.opacity(0.7)).frame(width: 56, height: 8)
+                        Capsule().fill(line).frame(width: 44, height: 8)
+                        Capsule().fill(line).frame(width: 50, height: 8)
+                    }
+                    .padding(8).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .background(card, in: RoundedRectangle(cornerRadius: 9))
+                }
+                .padding(.horizontal, 8).padding(.vertical, 10)
+                .frame(height: 96)
+                .background(Color(hex: hex), in: RoundedRectangle(cornerRadius: 14))
+                Text(name).font(.system(size: 13.5, weight: .medium)).foregroundStyle(pal.ink)
+            }
+            .padding(8)
+            .background(pal.card, in: RoundedRectangle(cornerRadius: 20))
+            .overlay(RoundedRectangle(cornerRadius: 20).stroke(on ? pal.ink : .clear, lineWidth: 2))
+            .cardShadow(pal)
+        }
+        .buttonStyle(.plain)
+        .frame(maxWidth: .infinity)
+    }
+}

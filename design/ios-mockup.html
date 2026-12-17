@@ -1,0 +1,529 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MailChat iPhone — mockup v2</title>
+<style>
+  /* Colours from the Mac app (Paper background, ink, muted, rust unread, dark pill). */
+  :root {
+    --paper:#F5F4F0; --card:#FFFFFF; --ink:#1D1D1F; --muted:#8A8A8E; --faint:#E6E5E1; --hover:#F4F3F0;
+    --rust:#B05238; --rust-bg:#FBEAE5; --pill:#1C1C1E; --green:#2E7D4F; --green-bg:#E3F2E8; --blue:#3455D8; --blue-bg:#E6EBFB;
+    --red:#C83A2E;
+    --shadow:0 1px 2px rgba(0,0,0,.05), 0 6px 18px rgba(0,0,0,.06);
+  }
+  * { box-sizing:border-box; margin:0; padding:0; -webkit-tap-highlight-color:transparent; }
+  body { font-family:-apple-system, "SF Pro Text", system-ui, sans-serif; background:#DCD9D2; color:var(--ink);
+         padding:40px 24px 60px; }
+  header.page { max-width:1760px; margin:0 auto 34px; display:flex; justify-content:space-between; align-items:flex-end; gap:20px; flex-wrap:wrap; }
+  header.page h1 { font-size:26px; letter-spacing:-.3px; }
+  header.page p { color:#5d5d62; font-size:14px; line-height:1.5; max-width:620px; }
+  .row-phones { display:flex; flex-wrap:wrap; gap:44px; justify-content:center; }
+  figure { display:flex; flex-direction:column; align-items:center; gap:14px; }
+  figcaption { font-size:13.5px; color:#4d4d52; font-weight:500; text-align:center; line-height:1.45; max-width:380px; }
+  figcaption small { display:block; color:#77777c; font-weight:400; }
+
+  .phone { width:393px; height:852px; border-radius:58px; background:var(--paper); position:relative; overflow:hidden;
+           box-shadow:0 0 0 11px #1c1c1e, 0 0 0 12.5px #46464a, 0 30px 60px rgba(0,0,0,.3); user-select:none; }
+  .island { position:absolute; top:11px; left:50%; transform:translateX(-50%); width:124px; height:36px; background:#000; border-radius:20px; z-index:50; }
+  .status { position:absolute; top:0; left:0; right:0; height:54px; display:flex; justify-content:space-between; align-items:center;
+            padding:8px 32px 0 44px; font-weight:600; font-size:16px; z-index:40; }
+  .status .r { display:flex; gap:6px; align-items:center; }
+  .batt { width:25px; height:12px; border-radius:3.5px; background:var(--ink); color:var(--paper); font-size:9px; font-weight:700; display:flex; align-items:center; justify-content:center; }
+  .homebar { position:absolute; bottom:8px; left:50%; transform:translateX(-50%); width:134px; height:5px; border-radius:3px; background:var(--ink); z-index:60; }
+  .screen { position:absolute; inset:0; padding-top:54px; display:flex; flex-direction:column; }
+
+  svg.ic { width:22px; height:22px; fill:none; stroke:currentColor; stroke-width:1.75; stroke-linecap:round; stroke-linejoin:round; flex:none; }
+  .round { width:50px; height:50px; border-radius:50%; background:var(--card); box-shadow:var(--shadow); display:flex; align-items:center; justify-content:center; cursor:pointer; color:var(--ink); border:none; }
+  .round.dark { background:var(--pill); color:#fff; width:56px; height:56px; }
+  .round:active { transform:scale(.96); }
+  .topbar { display:flex; align-items:center; gap:12px; padding:10px 18px 0; }
+  .topbar .grow { flex:1; }
+
+  /* Inbox card */
+  .card { background:var(--card); border-radius:30px; box-shadow:var(--shadow); }
+  .inbox { margin:20px 14px 0; flex:1; min-height:0; display:flex; flex-direction:column; overflow:hidden; border-radius:30px 30px 0 0; }
+  .inbox-head { display:flex; justify-content:space-between; align-items:baseline; padding:24px 24px 10px; }
+  .inbox-head h2 { font-size:28px; font-weight:700; letter-spacing:-.4px; }
+  .picker { color:var(--muted); font-size:15px; display:flex; align-items:center; gap:4px; cursor:pointer; }
+  .scroll { flex:1; overflow-y:auto; scrollbar-width:none; padding-bottom:120px; }
+  .scroll::-webkit-scrollbar { display:none; }
+
+  .swipe { position:relative; overflow:hidden; }
+  .acts { position:absolute; inset:0; display:flex; align-items:center; justify-content:space-between; padding:0 26px; font-weight:600; font-size:14px; color:#fff; opacity:0; }
+  .acts .a { display:flex; align-items:center; gap:8px; transition:transform .15s; }
+  .mail { display:flex; gap:12px; padding:12px 22px 12px 26px; background:var(--card); position:relative; cursor:pointer; touch-action:pan-y; }
+  .mail .dot { position:absolute; left:10px; top:31px; width:8px; height:8px; border-radius:50%; background:var(--rust); }
+  .av { width:46px; height:46px; border-radius:50%; flex:none; display:flex; align-items:center; justify-content:center; font-weight:600; font-size:18px; position:relative; }
+  .av .acct { position:absolute; right:-3px; bottom:-3px; width:19px; height:19px; border-radius:6px; background:#fff; box-shadow:0 1px 3px rgba(0,0,0,.18);
+              font-size:9.5px; font-weight:800; display:flex; align-items:center; justify-content:center; }
+  .mtxt { flex:1; min-width:0; }
+  .l1 { display:flex; justify-content:space-between; gap:8px; align-items:baseline; }
+  .who { font-size:16.5px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .when { font-size:13px; color:var(--muted); flex:none; font-variant-numeric:tabular-nums; }
+  .subj { font-size:15.5px; color:var(--muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; margin-top:2px; }
+  .mail.unread .who { font-weight:600; }
+  .mail.unread .subj { color:var(--ink); }
+  .count { color:var(--muted); font-weight:400; font-size:14px; }
+  .fold { display:flex; align-items:center; gap:10px; padding:14px 26px 8px; color:var(--muted); font-size:13px; font-weight:500; cursor:pointer; }
+  .fold::after { content:""; flex:1; height:1px; background:var(--faint); }
+  .card-foot { display:flex; gap:10px; padding:14px 22px 6px; }
+  .btn { height:48px; border-radius:16px; display:flex; align-items:center; justify-content:center; gap:8px; font-weight:600; font-size:16px; cursor:pointer; border:none; font-family:inherit; }
+  .btn.ghost { width:74px; background:var(--card); border:1px solid var(--faint); color:var(--ink); }
+  .btn.dark { flex:1; background:var(--pill); color:#fff; }
+  .empty { text-align:center; padding:60px 30px; color:var(--muted); font-size:15px; line-height:1.5; }
+  .empty b { display:block; color:var(--ink); font-size:17px; margin-bottom:4px; }
+
+  /* Bottom tab bar */
+  .tabbar { position:absolute; left:14px; right:14px; bottom:26px; display:flex; gap:10px; align-items:center; z-index:30; }
+  .tabs { flex:1; height:62px; border-radius:31px; background:var(--card); box-shadow:var(--shadow); display:flex; align-items:center; justify-content:space-between; padding:0 6px; }
+  .tab { height:50px; min-width:50px; border-radius:25px; display:flex; align-items:center; justify-content:center; gap:8px; color:var(--ink); cursor:pointer; position:relative; transition:background .2s, padding .2s; font-size:15px; font-weight:500; }
+  .tab .lbl { display:none; }
+  .tab.on { background:var(--pill); color:#fff; padding:0 18px 0 14px; }
+  .tab.on .lbl { display:inline; }
+  .tab .badge { position:absolute; top:8px; right:9px; width:8px; height:8px; border-radius:50%; background:var(--rust); border:2px solid var(--card); }
+  .tab.on .badge { border-color:var(--pill); background:#fff; right:auto; left:30px; }
+  .tabbar .round { width:62px; height:62px; }
+
+  .toast { position:absolute; left:50%; bottom:104px; transform:translate(-50%, 20px); background:var(--pill); color:#fff; border-radius:22px; padding:12px 14px 12px 18px;
+           display:flex; gap:14px; align-items:center; font-size:14.5px; opacity:0; transition:opacity .2s, transform .2s; z-index:70; white-space:nowrap; pointer-events:none; }
+  .toast.show { opacity:1; transform:translate(-50%, 0); pointer-events:auto; }
+  .toast u { text-decoration:none; color:#FFB59F; font-weight:600; cursor:pointer; }
+
+  /* Reader */
+  .reader-top { display:flex; align-items:center; gap:10px; padding:10px 18px 0; }
+  .reader { flex:1; overflow-y:auto; scrollbar-width:none; padding:18px 14px 130px; touch-action:pan-y; }
+  .reader::-webkit-scrollbar { display:none; }
+  .reader-in { transition:transform .25s, opacity .25s; }
+  .rsubj { font-size:25px; font-weight:700; letter-spacing:-.4px; line-height:1.18; padding:4px 10px 16px; }
+  .chip { display:inline-flex; align-items:center; gap:5px; font-size:12.5px; font-weight:600; padding:4px 10px; border-radius:20px; margin:0 10px 14px; }
+  .from { display:flex; gap:12px; align-items:center; padding:0 10px 18px; }
+  .from .n { font-weight:600; font-size:16.5px; }
+  .from .s { font-size:13.5px; color:var(--muted); margin-top:1px; }
+  .body { padding:22px 20px; font-size:16px; line-height:1.55; display:flex; flex-direction:column; gap:14px; }
+  .body .hero { height:150px; border-radius:18px; background:linear-gradient(135deg,#1f3a2c,#3e7a57); color:#fff; display:flex; flex-direction:column; justify-content:flex-end; padding:18px; }
+  .body .hero b { font-size:21px; } .body .hero span { opacity:.8; font-size:13.5px; }
+  .trip { display:flex; justify-content:space-between; align-items:center; background:var(--paper); border-radius:16px; padding:14px 16px; }
+  .trip .t { font-size:22px; font-weight:700; font-variant-numeric:tabular-nums; }
+  .trip .p { font-size:13px; color:var(--muted); }
+  .sig { color:var(--muted); font-size:14px; border-top:1px solid var(--faint); padding-top:14px; }
+  .reader-bar { position:absolute; left:14px; right:14px; bottom:26px; display:flex; gap:10px; z-index:30; }
+  .reader-bar .round { width:62px; height:62px; }
+  .reader-bar .btn.dark { height:62px; border-radius:31px; font-size:17px; }
+  .edge { position:absolute; top:0; bottom:0; width:140px; display:flex; align-items:center; justify-content:center; flex-direction:column; gap:8px; font-weight:600; font-size:14px; opacity:0; z-index:20; pointer-events:none; }
+  .edge.r { right:0; background:linear-gradient(270deg, var(--green-bg), transparent); color:var(--green); }
+  .edge.l { left:0; background:linear-gradient(90deg, #FBE4E1, transparent); color:var(--red); }
+  .edge .ring { width:54px; height:54px; border-radius:50%; background:#fff; display:flex; align-items:center; justify-content:center; box-shadow:var(--shadow); transition:transform .15s, background .15s; }
+
+  /* Compose */
+  .ctop { display:flex; align-items:center; padding:10px 18px 0; gap:10px; }
+  .ctop h3 { flex:1; text-align:center; font-size:17px; font-weight:600; }
+  .cfield { display:flex; align-items:center; gap:10px; padding:14px 26px; font-size:16.5px; border-bottom:1px solid var(--faint); }
+  .cfield .k { color:var(--muted); width:46px; }
+  .to-chip { background:var(--card); border-radius:18px; padding:6px 12px 6px 6px; display:flex; gap:8px; align-items:center; box-shadow:var(--shadow); font-size:15px; }
+  .to-chip .av { width:26px; height:26px; font-size:12px; }
+  .fromsel { font-size:15px; color:var(--ink); display:flex; align-items:center; gap:6px; }
+  .fromsel .sw { width:10px; height:10px; border-radius:3px; }
+  .csubj { padding:22px 26px 8px; font-size:24px; font-weight:700; letter-spacing:-.3px; }
+  .cbody { padding:6px 26px; font-size:16.5px; line-height:1.55; }
+  .caret { display:inline-block; width:2px; height:20px; background:var(--rust); vertical-align:-4px; animation:blink 1s steps(1) infinite; }
+  @keyframes blink { 50% { opacity:0; } }
+  .csig { margin:26px 26px 0; padding-top:14px; border-top:1px solid var(--faint); font-size:14.5px; line-height:1.5; }
+  .csig .lab { font-size:12px; color:var(--muted); margin-bottom:6px; text-transform:uppercase; letter-spacing:.4px; }
+  .csig .nm { font-weight:600; } .csig .mt { color:var(--muted); } .csig .hd { color:var(--blue); }
+  .cbar { position:absolute; left:14px; right:14px; bottom:26px; display:flex; gap:10px; }
+  .cbar .round { width:62px; height:62px; }
+  .cbar .btn.dark { height:62px; border-radius:31px; font-size:17px; }
+
+  /* Settings sheet */
+  .dimmed { position:absolute; inset:0; background:#c9c7c1; }
+  .sheet { position:absolute; inset:62px 0 0; background:var(--paper); border-radius:38px 38px 0 0; display:flex; flex-direction:column; }
+  .sheet .ctop { padding-top:16px; }
+  .sscroll { overflow-y:auto; scrollbar-width:none; padding:6px 14px 50px; }
+  .sscroll::-webkit-scrollbar { display:none; }
+  .shead { font-size:14px; color:var(--muted); padding:22px 14px 10px; }
+  .group { background:var(--card); border-radius:26px; overflow:hidden; }
+  .cell { display:flex; align-items:center; gap:14px; padding:13px 18px; font-size:16.5px; position:relative; cursor:pointer; }
+  .cell + .cell::before { content:""; position:absolute; top:0; left:72px; right:18px; height:1px; background:var(--faint); }
+  .cell .ico { width:38px; height:38px; border-radius:11px; display:flex; align-items:center; justify-content:center; flex:none; }
+  .cell .ico svg { width:20px; height:20px; }
+  .cell .t { flex:1; min-width:0; }
+  .cell .d { font-size:13px; color:var(--muted); margin-top:2px; display:flex; align-items:center; gap:6px; }
+  .cell .v { color:var(--muted); font-size:15px; }
+  .chev { color:#C4C4C6; width:16px; height:16px; }
+  .gdot { width:7px; height:7px; border-radius:50%; background:#34A853; }
+  .cell.danger { color:var(--red); justify-content:center; font-weight:500; }
+  .note { font-size:13px; color:var(--muted); line-height:1.45; padding:10px 14px 0; }
+
+  .legend { max-width:1100px; margin:44px auto 0; display:grid; grid-template-columns:repeat(auto-fit,minmax(240px,1fr)); gap:14px; }
+  .legend div { background:rgba(255,255,255,.55); border-radius:18px; padding:16px 18px; font-size:13.5px; line-height:1.5; color:#3d3d42; }
+  .legend b { display:block; color:var(--ink); margin-bottom:4px; font-size:14px; }
+  @media (prefers-reduced-motion: reduce) { * { transition:none !important; animation:none !important; } }
+</style>
+</head>
+<body>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></symbol>
+  <symbol id="i-compose" viewBox="0 0 24 24"><path d="M12 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-6"/><path d="M17.5 3.5a2.1 2.1 0 0 1 3 3L12 15l-4 1 1-4z"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></symbol>
+  <symbol id="i-people" viewBox="0 0 24 24"><path d="M6 4h12v16l-6-4-6 4z"/></symbol>
+  <symbol id="i-card" viewBox="0 0 24 24"><rect x="3" y="5.5" width="18" height="13" rx="2.5"/><path d="M3 10h18M7 15h3"/></symbol>
+  <symbol id="i-doc" viewBox="0 0 24 24"><rect x="5" y="3.5" width="14" height="17" rx="2.5"/><path d="M9 8.5h6M9 12h6M9 15.5h4"/></symbol>
+  <symbol id="i-star" viewBox="0 0 24 24"><path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8L3.5 9.7l5.9-.9z"/></symbol>
+  <symbol id="i-archive" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="5" rx="1.5"/><path d="M5 9v9a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V9M10 13h4"/></symbol>
+  <symbol id="i-spam" viewBox="0 0 24 24"><path d="M7.9 3h8.2L21 7.9v8.2L16.1 21H7.9L3 16.1V7.9z"/><path d="M12 8v4.5M12 16h.01"/></symbol>
+  <symbol id="i-envelope" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M3.5 6.5l8.5 6 8.5-6"/></symbol>
+  <symbol id="i-back" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></symbol>
+  <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5.5" cy="12" r="1.2" fill="currentColor"/><circle cx="12" cy="12" r="1.2" fill="currentColor"/><circle cx="18.5" cy="12" r="1.2" fill="currentColor"/></symbol>
+  <symbol id="i-reply" viewBox="0 0 24 24"><path d="M9 7L4 12l5 5"/><path d="M4 12h10a6 6 0 0 1 6 6v1"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+  <symbol id="i-clip" viewBox="0 0 24 24"><path d="M20 11.5l-8.2 8.2a5 5 0 0 1-7.1-7.1l8.5-8.5a3.4 3.4 0 0 1 4.8 4.8l-8.4 8.4a1.7 1.7 0 0 1-2.4-2.4L15 7.1"/></symbol>
+  <symbol id="i-send" viewBox="0 0 24 24"><path d="M21 3L10 14M21 3l-7 18-4-7-7-4z"/></symbol>
+  <symbol id="i-down" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></symbol>
+  <symbol id="i-chev" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></symbol>
+  <symbol id="i-person" viewBox="0 0 24 24"><circle cx="12" cy="8.5" r="3.8"/><path d="M4.5 20c1.4-3.6 4.2-5.3 7.5-5.3s6.1 1.7 7.5 5.3"/></symbol>
+  <symbol id="i-pen" viewBox="0 0 24 24"><path d="M3 17c3-1 4-6 7-6s1 6 4 6 3-3 4-3 2 2 3 2"/></symbol>
+  <symbol id="i-sync" viewBox="0 0 24 24"><path d="M20 11a8 8 0 0 0-14.6-4.5M4 13a8 8 0 0 0 14.6 4.5"/><path d="M5 3v4h4M19 21v-4h-4"/></symbol>
+  <symbol id="i-cloud" viewBox="0 0 24 24"><path d="M7 18h10.5a4 4 0 0 0 .5-8 6 6 0 0 0-11.6 1.5A3.3 3.3 0 0 0 7 18z"/></symbol>
+  <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M4.6 4.6l1.4 1.4M18 18l1.4 1.4M2.5 12h2M19.5 12h2M4.6 19.4L6 18M18 6l1.4-1.4"/></symbol>
+  <symbol id="i-bell" viewBox="0 0 24 24"><path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15z"/><path d="M10 20.5a2 2 0 0 0 4 0"/></symbol>
+  <symbol id="i-read" viewBox="0 0 24 24"><path d="M3 10.5L12 4l9 6.5V19a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 19z"/><path d="M3.5 11l8.5 5.5 8.5-5.5"/></symbol>
+</svg>
+
+<template id="chrome">
+  <div class="island"></div>
+  <div class="status"><span>9:41</span><span class="r">
+    <svg width="18" height="12" viewBox="0 0 18 12" fill="currentColor"><rect y="8" width="3" height="4" rx="1"/><rect x="5" y="5.5" width="3" height="6.5" rx="1"/><rect x="10" y="3" width="3" height="9" rx="1"/><rect x="15" width="3" height="12" rx="1"/></svg>
+    <svg width="16" height="12" viewBox="0 0 16 12" fill="currentColor"><path d="M8 2.2c2.3 0 4.4.9 6 2.4l1.2-1.3A10.4 10.4 0 0 0 8 .4 10.4 10.4 0 0 0 .8 3.3L2 4.6a8.6 8.6 0 0 1 6-2.4zm0 3.6c1.3 0 2.5.5 3.4 1.3l1.2-1.3A6.8 6.8 0 0 0 8 4a6.8 6.8 0 0 0-4.6 1.8l1.2 1.3c.9-.8 2.1-1.3 3.4-1.3zM8 9.4l2.2-2.3a3.2 3.2 0 0 0-4.4 0z"/></svg>
+    <span class="batt">84</span></span></div>
+  <div class="homebar"></div>
+</template>
+
+<header class="page">
+  <div>
+    <h1>MailChat pour iPhone — maquette v2</h1>
+    <p>Écran 1 et 2 interactifs : fais glisser un mail avec la souris. Les onglets du bas et le dépliage « Read » marchent aussi.</p>
+  </div>
+</header>
+
+<div class="row-phones">
+
+<!-- 1 · Inbox -->
+<figure>
+  <div class="phone" data-chrome>
+    <div class="screen">
+      <div class="topbar">
+        <button class="round" aria-label="Settings"><svg class="ic"><use href="#i-gear"/></svg></button>
+        <button class="round" aria-label="Search"><svg class="ic"><use href="#i-search"/></svg></button>
+        <span class="grow"></span>
+        <button class="round dark" aria-label="New message"><svg class="ic"><use href="#i-compose"/></svg></button>
+      </div>
+      <div class="card inbox">
+        <div class="inbox-head"><h2 id="tabTitle">People</h2><span class="picker">All Inboxes <svg class="ic" style="width:15px;height:15px"><use href="#i-down"/></svg></span></div>
+        <div class="scroll" id="list"></div>
+      </div>
+      <div class="tabbar">
+        <div class="tabs" id="tabs"></div>
+        <button class="round" aria-label="Starred"><svg class="ic"><use href="#i-star"/></svg></button>
+      </div>
+      <div class="toast" id="toast"><span id="toastTxt">Archived</span><u id="undo">Undo</u></div>
+    </div>
+  </div>
+  <figcaption>1 · Accueil — onglets du Mac en bas<small>Glisse à gauche : archiver. À droite : court = lu/non lu, long = spam.</small></figcaption>
+</figure>
+
+<!-- 2 · Reader -->
+<figure>
+  <div class="phone" data-chrome>
+    <div class="screen">
+      <div class="reader-top">
+        <button class="round" aria-label="Back"><svg class="ic"><use href="#i-back"/></svg></button>
+        <span style="flex:1;text-align:center;font-size:14px;color:var(--muted)" id="pos">2 of 7</span>
+        <button class="round" aria-label="Star"><svg class="ic"><use href="#i-star"/></svg></button>
+        <button class="round" aria-label="More"><svg class="ic"><use href="#i-more"/></svg></button>
+      </div>
+      <div class="edge l" id="edgeL"><span class="ring"><svg class="ic"><use href="#i-spam"/></svg></span>Spam</div>
+      <div class="edge r" id="edgeR"><span class="ring"><svg class="ic"><use href="#i-archive"/></svg></span>Archive</div>
+      <div class="reader" id="reader"><div class="reader-in" id="readerIn"></div></div>
+      <div class="reader-bar">
+        <button class="round" aria-label="Archive" id="archBtn"><svg class="ic"><use href="#i-archive"/></svg></button>
+        <button class="btn dark"><svg class="ic"><use href="#i-reply"/></svg>Reply</button>
+        <button class="round" aria-label="More"><svg class="ic"><use href="#i-more"/></svg></button>
+      </div>
+      <div class="toast" id="toast2"><span>Archived · next mail</span><u>Undo</u></div>
+    </div>
+  </div>
+  <figcaption>2 · Lecture d'un mail<small>Glisse le mail à gauche : archivé, le suivant s'ouvre. À droite : spam.</small></figcaption>
+</figure>
+
+<!-- 3 · Compose -->
+<figure>
+  <div class="phone" data-chrome>
+    <div class="screen">
+      <div class="ctop">
+        <button class="round" aria-label="Close"><svg class="ic"><use href="#i-x"/></svg></button>
+        <h3>New Message</h3>
+        <button class="round" aria-label="More"><svg class="ic"><use href="#i-more"/></svg></button>
+      </div>
+      <div style="height:12px"></div>
+      <div class="cfield"><span class="k">To</span>
+        <span class="to-chip"><span class="av" style="background:#F3E3C8;color:#8a5a12">C</span>Claire Martin</span></div>
+      <div class="cfield"><span class="k">From</span>
+        <span class="fromsel"><span class="sw" style="background:#3455D8"></span>julien@terraz.org <svg class="ic" style="width:15px;height:15px;color:var(--muted)"><use href="#i-down"/></svg></span></div>
+      <div class="csubj">Re: dîner samedi ?</div>
+      <div class="cbody">Top, on sera là à 20h avec les enfants. Je ramène le dessert<span class="caret"></span></div>
+      <div class="csig">
+        <div class="lab">Signature · Business</div>
+        <div class="nm">Julien Terraz</div>
+        <div class="mt">Creative Technologist · Targz</div>
+        <div class="hd">@targz</div>
+      </div>
+      <div class="cbar">
+        <button class="round" aria-label="Attach"><svg class="ic"><use href="#i-clip"/></svg></button>
+        <button class="btn dark"><svg class="ic"><use href="#i-send"/></svg>Send</button>
+      </div>
+    </div>
+  </div>
+  <figcaption>3 · Nouveau message<small>Signature du Mac, choix de la boîte d'envoi. Envoi : à ajouter au serveur.</small></figcaption>
+</figure>
+
+<!-- 4 · Settings -->
+<figure>
+  <div class="phone" data-chrome>
+    <div class="dimmed"></div>
+    <div class="sheet">
+      <div class="ctop"><span style="width:50px"></span><h3>Settings</h3><button class="round" aria-label="Done" style="width:auto;padding:0 18px;border-radius:25px;font-weight:600;font-size:15px;font-family:inherit">Done</button></div>
+      <div class="sscroll">
+        <div class="shead">MailChat account</div>
+        <div class="group">
+          <div class="cell"><span class="ico" style="background:var(--pill);color:#fff"><svg class="ic"><use href="#i-cloud"/></svg></span>
+            <span class="t">julien@terraz.org<div class="d"><span class="gdot"></span>Signed in on mailchat.terraz.org</div></span></div>
+        </div>
+        <div class="shead">Mail</div>
+        <div class="group">
+          <div class="cell"><span class="ico" style="background:#ECEBE7"><svg class="ic"><use href="#i-person"/></svg></span><span class="t">Mail Accounts</span><span class="v">2</span><svg class="ic chev"><use href="#i-chev"/></svg></div>
+          <div class="cell"><span class="ico" style="background:#E3F4F6;color:#13838F"><svg class="ic"><use href="#i-pen"/></svg></span><span class="t">Signatures</span><svg class="ic chev"><use href="#i-chev"/></svg></div>
+          <div class="cell"><span class="ico" style="background:var(--green-bg);color:var(--green)"><svg class="ic"><use href="#i-sync"/></svg></span><span class="t">Sync<div class="d">Fetched 9:39 by the server</div></span><svg class="ic chev"><use href="#i-chev"/></svg></div>
+          <div class="cell"><span class="ico" style="background:#FDEBE6;color:var(--rust)"><svg class="ic"><use href="#i-bell"/></svg></span><span class="t">New mail notifications</span><span class="v">On</span><svg class="ic chev"><use href="#i-chev"/></svg></div>
+          <div class="cell"><span class="ico" style="background:#F3EEDF;color:#9A7212"><svg class="ic"><use href="#i-sun"/></svg></span><span class="t">Appearance</span><span class="v">Paper</span><svg class="ic chev"><use href="#i-chev"/></svg></div>
+        </div>
+        <p class="note">Mailboxes and their passwords come from your MailChat account. Add one on the Mac and it appears here.</p>
+        <div class="group" style="margin-top:26px"><div class="cell danger">Sign Out</div></div>
+      </div>
+    </div>
+  </div>
+  <figcaption>4 · Réglages (roue dentée)<small>Le compte MailChat en haut, le reste comme sur le Mac.</small></figcaption>
+</figure>
+
+</div>
+
+<div class="legend">
+  <div><b>Onglets = ceux du Mac</b>Today, People, Orders, Others en pilule en bas ; Starred dans le rond à droite. Le point rouille signale du non-lu.</div>
+  <div><b>Non-lus en haut</b>Comme sur le Mac : les non-lus d'abord, les lus repliés sous « Read ». « Mark all as read » en bas de la carte.</div>
+  <div><b>Gestes</b>Liste et lecture : gauche = archiver (vert). Droite = spam (rouge). Dans la liste, un glissement court à droite = lu / non lu (bleu).</div>
+  <div><b>Boîte d'origine</b>La petite pastille sur l'avatar porte la couleur de la boîte (bleu terraz.org, orange targz.fr).</div>
+</div>
+
+<script>
+// ---------- chrome on every phone ----------
+const tpl = document.getElementById('chrome');
+document.querySelectorAll('[data-chrome]').forEach(p => p.prepend(tpl.content.cloneNode(true)));
+
+// ---------- data ----------
+const ACCT = { t:{ letter:'T', color:'#3455D8' }, g:{ letter:'G', color:'#D9822B' } };
+const hue = n => { let h = 5381; for (const c of n.toLowerCase()) h = (h * 33 + c.codePointAt(0)) | 0; return ((h % 360) + 360) % 360; };
+const MAIL = {
+  people: [
+    { who:'Claire Martin', subj:'Re: dîner samedi ?', when:'9:31', unread:1, acct:'g' },
+    { who:'Thomas Bernard', subj:'Photos du week-end · 84 photos', when:'8:47', unread:1, acct:'t', n:3 },
+    { who:'Aurélie Terraz', subj:'Devis N° 32372 du 23/11/2026', when:'8:02', unread:1, acct:'t' },
+    { who:'Marc Dubois', subj:'Pour le projet Nismo, on cale jeudi ?', when:'Yesterday', unread:0, acct:'t' },
+    { who:'Sophie Laurent', subj:'Merci pour hier soir !', when:'Yesterday', unread:0, acct:'g' },
+    { who:'Papa', subj:'Le jardin sous la neige', when:'Mon', unread:0, acct:'g' },
+    { who:'Nicolas Petit', subj:'Re: plotter A1, dispo en janvier', when:'Sun', unread:0, acct:'t' },
+  ],
+  today: [
+    { who:'SNCF Connect', subj:'Votre billet Lyon – Paris est prêt', when:'9:12', unread:1, acct:'t' },
+    { who:'Claire Martin', subj:'Re: dîner samedi ?', when:'9:31', unread:1, acct:'g' },
+    { who:'GitHub', subj:'[TarGz/mailchat] Run failed: Release – v0.20.0', when:'8:44', unread:0, acct:'t' },
+  ],
+  orders: [
+    { who:'Amazon.fr', subj:'Votre colis a été livré', when:'9:05', unread:1, acct:'g' },
+    { who:'Chronopost', subj:'Important : votre colis arrive demain', when:'8:30', unread:0, acct:'t', n:2 },
+    { who:'Infomaniak', subj:'Votre facture de décembre · 5,75 €', when:'Yesterday', unread:0, acct:'g' },
+  ],
+  others: [
+    { who:'Le Monde', subj:'La matinale du 17 décembre', when:'7:00', unread:1, acct:'t' },
+    { who:'The Rundown AI', subj:'Four states sue AI labs over safety', when:'6:12', unread:0, acct:'t' },
+    { who:'Pinterest Business', subj:'Et si vous mesuriez vos campagnes autrement', when:'Yesterday', unread:0, acct:'g' },
+  ],
+  starred: [],
+};
+const TABS = [
+  { k:'today', label:'Today', icon:'i-clock' },
+  { k:'people', label:'People', icon:'i-people' },
+  { k:'orders', label:'Orders', icon:'i-card' },
+  { k:'others', label:'Others', icon:'i-doc' },
+];
+let tab = 'people', foldOpen = false, lastRemoved = null;
+
+const avatar = m => {
+  const h = hue(m.who), a = ACCT[m.acct];
+  return `<div class="av" style="background:hsl(${h},55%,90%);color:hsl(${h},45%,32%)">${m.who[0]}
+    <span class="acct" style="color:${a.color}">${a.letter}</span></div>`;
+};
+const rowHtml = (m, i) => `
+  <div class="swipe" data-i="${i}">
+    <div class="acts"><span class="a l"></span><span class="a r"></span></div>
+    <div class="mail ${m.unread ? 'unread' : ''}">${m.unread ? '<span class="dot"></span>' : ''}${avatar(m)}
+      <div class="mtxt"><div class="l1"><span class="who">${m.who}${m.n ? ` <span class="count">· ${m.n}</span>` : ''}</span><span class="when">${m.when}</span></div>
+      <div class="subj">${m.subj}</div></div></div>
+  </div>`;
+
+function render() {
+  const list = MAIL[tab];
+  document.getElementById('tabTitle').textContent = TABS.find(t => t.k === tab)?.label ?? 'Starred';
+  document.getElementById('tabs').innerHTML = TABS.map(t => `
+    <div class="tab ${t.k === tab ? 'on' : ''}" data-k="${t.k}" role="button" aria-label="${t.label}">
+      <svg class="ic"><use href="#${t.icon}"/></svg><span class="lbl">${t.label}</span>
+      ${MAIL[t.k].some(m => m.unread) ? '<span class="badge"></span>' : ''}</div>`).join('');
+  const el = document.getElementById('list');
+  if (!list.length) { el.innerHTML = `<div class="empty"><b>All done</b>Nothing here. Mail you archive goes to Archive.</div>`; return; }
+  const unread = list.map((m, i) => [m, i]).filter(([m]) => m.unread), read = list.map((m, i) => [m, i]).filter(([m]) => !m.unread);
+  el.innerHTML = unread.map(([m, i]) => rowHtml(m, i)).join('')
+    + (read.length ? `<div class="fold" id="fold">Read · ${read.length} ${foldOpen ? '▴' : '▾'}</div>` : '')
+    + (foldOpen ? read.map(([m, i]) => rowHtml(m, i)).join('') : '')
+    + (unread.length ? `<div class="card-foot"><button class="btn ghost" aria-label="More"><svg class="ic"><use href="#i-more"/></svg></button><button class="btn dark" id="markAll">Mark all as read</button></div>` : '');
+  el.querySelectorAll('.swipe').forEach(bindRowSwipe);
+  document.getElementById('fold')?.addEventListener('click', () => { foldOpen = !foldOpen; render(); });
+  document.getElementById('markAll')?.addEventListener('click', () => { list.forEach(m => m.unread = 0); foldOpen = true; render(); toast('Marked as read', false); });
+}
+document.getElementById('tabs').addEventListener('click', e => { const t = e.target.closest('.tab'); if (t) { tab = t.dataset.k; foldOpen = false; render(); } });
+document.querySelector('.tabbar .round').addEventListener('click', () => { tab = 'starred'; render(); });
+
+let toastT;
+function toast(txt, undo = true) {
+  const t = document.getElementById('toast');
+  document.getElementById('toastTxt').textContent = txt;
+  document.getElementById('undo').style.display = undo ? '' : 'none';
+  t.classList.add('show'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('show'), 2600);
+}
+document.getElementById('undo').addEventListener('click', () => {
+  if (!lastRemoved) return;
+  MAIL[lastRemoved.tab].splice(lastRemoved.i, 0, lastRemoved.m); lastRemoved = null;
+  document.getElementById('toast').classList.remove('show'); render();
+});
+
+// ---------- row swipe ----------
+// Left: archive (green). Right: short = read/unread (blue), long = spam (red).
+const SHORT = 70, LONG = 150;
+function zone(dx) {
+  if (dx < -SHORT) return 'archive';
+  if (dx > LONG) return 'spam';
+  if (dx > SHORT) return 'read';
+  return null;
+}
+function bindRowSwipe(sw) {
+  const row = sw.querySelector('.mail'), acts = sw.querySelector('.acts'), l = acts.querySelector('.l'), r = acts.querySelector('.r');
+  const m = MAIL[tab][+sw.dataset.i];
+  let x0 = null, dx = 0, moved = false;
+  row.addEventListener('pointerdown', e => { x0 = e.clientX; dx = 0; moved = false; row.setPointerCapture(e.pointerId); row.style.transition = 'none'; });
+  row.addEventListener('pointermove', e => {
+    if (x0 === null) return;
+    dx = e.clientX - x0; if (Math.abs(dx) > 4) moved = true;
+    row.style.transform = `translateX(${dx}px)`;
+    const z = zone(dx);
+    acts.style.opacity = Math.min(1, Math.abs(dx) / SHORT);
+    if (dx < 0) {
+      acts.style.background = z === 'archive' ? 'var(--green)' : '#9DBFA9';
+      l.innerHTML = ''; r.innerHTML = `<svg class="ic"><use href="#i-archive"/></svg>Archive`;
+      r.style.transform = z ? 'scale(1.08)' : 'scale(1)';
+    } else {
+      acts.style.background = z === 'spam' ? 'var(--red)' : z === 'read' ? 'var(--blue)' : '#A9B5E8';
+      r.innerHTML = '';
+      l.innerHTML = z === 'spam' ? `<svg class="ic"><use href="#i-spam"/></svg>Spam`
+                  : `<svg class="ic"><use href="#i-read"/></svg>${m.unread ? 'Read' : 'Unread'}`;
+    }
+  });
+  const end = () => {
+    if (x0 === null) return; x0 = null;
+    const z = zone(dx);
+    row.style.transition = 'transform .22s ease';
+    if (z === 'archive' || z === 'spam') {
+      row.style.transform = `translateX(${dx < 0 ? -420 : 420}px)`;
+      sw.style.transition = 'height .2s ease .18s'; sw.style.height = sw.offsetHeight + 'px';
+      requestAnimationFrame(() => sw.style.height = '0px');
+      setTimeout(() => {
+        const i = MAIL[tab].indexOf(m); MAIL[tab].splice(i, 1);
+        lastRemoved = { tab, i, m }; render(); toast(z === 'archive' ? 'Archived' : 'Moved to Spam');
+      }, 380);
+    } else {
+      row.style.transform = 'translateX(0)'; acts.style.opacity = 0;
+      if (z === 'read') { setTimeout(() => { m.unread = m.unread ? 0 : 1; render(); }, 200); }
+    }
+  };
+  row.addEventListener('pointerup', end); row.addEventListener('pointercancel', end);
+}
+render();
+
+// ---------- reader ----------
+const READ = [
+  { who:'Claire Martin', addr:'claire.martin@gmail.com', subj:'Re: dîner samedi ?', when:'Today, 9:31', chip:['People','var(--rust-bg)','var(--rust)'],
+    body:`<p>Parfait pour 20h, je réserve chez Paul.</p><p>Tu peux venir avec les enfants si tu veux, il y a de la place. Dis-moi juste s'il faut prévoir un menu enfant.</p><p>Bises,<br>Claire</p>` },
+  { who:'SNCF Connect', addr:'noreply@sncf-connect.com', subj:'Votre billet Lyon – Paris est prêt', when:'Today, 9:12', chip:['Travel','#E6EBFB','#3455D8'],
+    body:`<div class="hero"><span>Vendredi 19 décembre</span><b>Bon voyage, Julien</b></div>
+      <div class="trip"><div><div class="t">07:04</div><div class="p">Lyon Part-Dieu</div></div><svg class="ic" style="color:var(--muted)"><use href="#i-chev"/></svg><div style="text-align:right"><div class="t">09:00</div><div class="p">Paris Gare de Lyon</div></div></div>
+      <p>Voiture 14, place 82. Votre e-billet est dans l'app SNCF Connect.</p><div class="sig">SNCF Connect · Service client</div>` },
+  { who:'Thomas Bernard', addr:'thomas.b@targz.fr', subj:'Photos du week-end', when:'Today, 8:47', chip:['People','var(--rust-bg)','var(--rust)'],
+    body:`<p>Salut,</p><p>Je t'envoie le lien vers l'album, il y en a une centaine. Dis-moi si tu veux les originaux en pleine résolution.</p><p>Thomas</p>` },
+];
+let ri = 1;
+function renderReader() {
+  const m = READ[ri], h = hue(m.who);
+  document.getElementById('pos').textContent = `${ri + 1} of ${READ.length}`;
+  document.getElementById('readerIn').innerHTML = `
+    <div class="rsubj">${m.subj}</div>
+    <span class="chip" style="background:${m.chip[1]};color:${m.chip[2]}">${m.chip[0]}</span>
+    <div class="from"><div class="av" style="background:hsl(${h},55%,90%);color:hsl(${h},45%,32%)">${m.who[0]}<span class="acct" style="color:#3455D8">T</span></div>
+      <div style="flex:1;min-width:0"><div class="n">${m.who}</div><div class="s">${m.addr} · ${m.when}</div></div></div>
+    <div class="card body">${m.body}</div>`;
+}
+renderReader();
+(() => {
+  const rd = document.getElementById('reader'), inn = document.getElementById('readerIn');
+  const eL = document.getElementById('edgeL'), eR = document.getElementById('edgeR');
+  let x0 = null, dx = 0;
+  rd.addEventListener('pointerdown', e => { x0 = e.clientX; dx = 0; inn.style.transition = 'none'; rd.setPointerCapture(e.pointerId); });
+  rd.addEventListener('pointermove', e => {
+    if (x0 === null) return; dx = e.clientX - x0;
+    inn.style.transform = `translateX(${dx * .6}px)`;
+    const k = Math.min(1, Math.abs(dx) / LONG);
+    (dx < 0 ? eR : eL).style.opacity = k; (dx < 0 ? eL : eR).style.opacity = 0;
+    const ring = (dx < 0 ? eR : eL).querySelector('.ring');
+    ring.style.transform = Math.abs(dx) > LONG ? 'scale(1.12)' : 'scale(1)';
+  });
+  const done = () => {
+    if (x0 === null) return; x0 = null;
+    eL.style.opacity = eR.style.opacity = 0;
+    inn.style.transition = 'transform .25s, opacity .25s';
+    if (Math.abs(dx) > LONG) { leave(dx < 0 ? 'Archived · next mail' : 'Moved to Spam · next mail', dx < 0 ? -1 : 1); }
+    else inn.style.transform = 'translateX(0)';
+  };
+  rd.addEventListener('pointerup', done); rd.addEventListener('pointercancel', done);
+  document.getElementById('archBtn').addEventListener('click', () => leave('Archived · next mail', -1));
+  function leave(txt, dir) {
+    inn.style.transform = `translateX(${dir * 420}px)`; inn.style.opacity = 0;
+    const t = document.getElementById('toast2'); t.querySelector('span').textContent = txt; t.classList.add('show');
+    setTimeout(() => {
+      ri = (ri + 1) % READ.length; renderReader();
+      inn.style.transition = 'none'; inn.style.transform = `translateX(${-dir * 60}px)`;
+      requestAnimationFrame(() => { inn.style.transition = 'transform .25s, opacity .25s'; inn.style.transform = 'translateX(0)'; inn.style.opacity = 1; });
+    }, 260);
+    setTimeout(() => t.classList.remove('show'), 2200);
+  }
+})();
+</script>
+</body>
+</html>

@@ -1,8 +1,20 @@
 // MailChat version. Must match `version` in app/Cargo.toml, which the binary reads.
 // Every commit bumps both together and adds an entry at the top of CHANGELOG.
-const VERSION = "0.20.0";
+const VERSION = "0.21.0";
 
 const CHANGELOG = [
+  {
+    version: "0.21.0",
+    date: "2026-12-17",
+    changes: [
+      "New: ios/, the MailChat iPhone app (SwiftUI, iOS 18), signed in with the MailChat account",
+      "iPhone: Today / People / Orders / Others tabs and Starred; swipe left archives, swipe right moves to Spam, with Undo",
+      "iPhone: search, reader with swipe to archive or spam and pull past the end for the next mail, conversations as chat, compose with signature",
+      "iPhone: Settings with MailChat Account, Mailboxes, Signatures (Simple, Business, Creator, Custom) and Appearance (Automatic, Light, Dark and their themes)",
+      "GitHub Actions builds the iPhone app on macOS with XcodeGen (.github/workflows/ios.yml)",
+      "design/ios-prototype.html: the clickable iPhone prototype",
+    ],
+  },
   {
     version: "0.20.0",
     date: "2026-12-17",

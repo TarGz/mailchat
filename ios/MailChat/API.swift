@@ -1,0 +1,112 @@
+import Foundation
+
+/// The MailChat server: the iPhone app only talks to it, never to the mail servers.
+enum API {
+    static let server = URL(string: "https://mailchat.terraz.org")!
+
+    struct Failure: LocalizedError {
+        let status: Int
+        let message: String
+        var errorDescription: String? { message }
+    }
+
+    struct Mailbox: Decodable, Identifiable, Hashable {
+        let id: Int64
+        let email: String
+        let host: String
+        let status: String
+        let last_error: String?
+        let last_sync: Int64?
+    }
+
+    struct Summary: Decodable, Identifiable, Hashable {
+        let id: Int64
+        let mailbox_id: Int64
+        let mailbox: String
+        let from_name: String
+        let from_addr: String
+        let subject: String
+        let date: Int64
+        let preview: String
+        let unread: Bool
+    }
+
+    struct Message: Decodable {
+        let id: Int64
+        let from_name: String
+        let from_addr: String
+        let to: [String]
+        let cc: [String]
+        let subject: String
+        let date: Int64?
+        let text: String?
+        let html: String?
+    }
+
+    private struct Token: Decodable { let token: String }
+    private struct Mailboxes: Decodable { let mailboxes: [Mailbox] }
+    private struct Messages: Decodable { let messages: [Summary] }
+    private struct ErrorBody: Decodable { let error: String }
+
+    static func signIn(email: String, password: String) async throws -> String {
+        let body = try JSONSerialization.data(withJSONObject: ["email": email, "password": password])
+        let t: Token = try await call("POST", "/api/login", token: nil, body: body)
+        return t.token
+    }
+
+    static func signOut(token: String) async {
+        let _: [String: Bool]? = try? await call("POST", "/api/logout", token: token, body: nil)
+    }
+
+    static func mailboxes(token: String) async throws -> [Mailbox] {
+        let r: Mailboxes = try await call("GET", "/api/mailboxes", token: token, body: nil)
+        return r.mailboxes
+    }
+
+    /// The newest mail first; `before` (a date) pages back.
+    static func messages(token: String, mailbox: Int64?, before: Int64?, limit: Int = 50) async throws -> [Summary] {
+        var q = ["limit=\(limit)"]
+        if let mailbox { q.append("mailbox=\(mailbox)") }
+        if let before { q.append("before=\(before)") }
+        let r: Messages = try await call("GET", "/api/messages?" + q.joined(separator: "&"), token: token, body: nil)
+        return r.messages
+    }
+
+    static func message(token: String, id: Int64) async throws -> Message {
+        try await call("GET", "/api/messages/\(id)", token: token, body: nil)
+    }
+
+    /// read, unread, star, unstar, archive or spam, done on the mail server by the MailChat server.
+    static func act(token: String, id: Int64, _ action: String) async throws {
+        let _: [String: Bool] = try await call("POST", "/api/messages/\(id)/\(action)", token: token, body: nil)
+    }
+
+    static func send(token: String, mailbox: Int64, to: [String], subject: String, body: String) async throws {
+        let b = try JSONSerialization.data(withJSONObject: ["mailbox": mailbox, "to": to, "subject": subject, "text": body] as [String: Any])
+        let _: [String: Bool] = try await call("POST", "/api/send", token: token, body: b)
+    }
+
+    private static func call<T: Decodable>(_ method: String, _ path: String, token: String?, body: Data?) async throws -> T {
+        guard let url = URL(string: path, relativeTo: server) else { throw Failure(status: 0, message: "Bad address") }
+        var req = URLRequest(url: url, timeoutInterval: 30)
+        req.httpMethod = method
+        if let token { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+        if let body {
+            req.httpBody = body
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        }
+        let data: Data
+        let resp: URLResponse
+        do {
+            (data, resp) = try await URLSession.shared.data(for: req)
+        } catch {
+            throw Failure(status: 0, message: "Couldn't reach the MailChat server")
+        }
+        let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        guard (200..<300).contains(status) else {
+            let msg = (try? JSONDecoder().decode(ErrorBody.self, from: data))?.error ?? "The server answered \(status)"
+            throw Failure(status: status, message: msg)
+        }
+        return try JSONDecoder().decode(T.self, from: data)
+    }
+}

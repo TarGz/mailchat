@@ -1,0 +1,23 @@
+name: iPhone
+
+# Builds the iPhone app (ios/) to check it compiles. No signing yet: TestFlight comes once
+# the Apple Developer account is active.
+on:
+  push:
+    paths: ["ios/**", ".github/workflows/ios.yml"]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Make the Xcode project
+        run: brew install xcodegen && cd ios && xcodegen
+      - name: Build for the iPhone simulator
+        run: |
+          cd ios
+          xcodebuild -project MailChat.xcodeproj -scheme MailChat \
+            -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
+            CODE_SIGNING_ALLOWED=NO build | tail -40
+          test ${PIPESTATUS[0]} -eq 0
