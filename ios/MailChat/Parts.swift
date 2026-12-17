@@ -52,6 +52,23 @@ struct AvatarView: View {
 }
 
 extension String {
+    /// Mail text without its empty space: lines made only of spaces (or invisible characters)
+    /// count as empty, runs of empty lines become one, runs of spaces become one.
+    var tidy: String {
+        let invisible = CharacterSet(charactersIn: "\u{00A0}\u{200B}\u{200C}\u{200D}\u{2060}\u{FEFF}\u{034F}\u{00AD}").union(.whitespaces)
+        var out: [String] = []
+        for raw in replacingOccurrences(of: "\r\n", with: "\n").split(separator: "\n", omittingEmptySubsequences: false) {
+            let line = raw.replacingOccurrences(of: "[ \\t\u{00A0}]{2,}", with: " ", options: .regularExpression)
+                .trimmingCharacters(in: invisible)
+            if line.isEmpty {
+                if out.last?.isEmpty == false { out.append("") }
+            } else {
+                out.append(line)
+            }
+        }
+        return out.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     /// The text with its web addresses and mail addresses as links you can touch. Plain-text
     /// mail writes a link as "label<https://…>": the label becomes the link, the <…> goes.
     var linked: AttributedString {

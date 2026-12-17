@@ -269,7 +269,7 @@ struct MailCard: View {
                     if let html = full.html, !html.isEmpty, !(plain && both) {
                         HTMLView(html: html)
                     } else {
-                        Text((full.text ?? "").linked).font(.system(size: 16)).lineSpacing(4).foregroundStyle(pal.ink).textSelection(.enabled)
+                        Text((full.text ?? "").tidy.linked).font(.system(size: 16)).lineSpacing(4).foregroundStyle(pal.ink).textSelection(.enabled)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 } else if let error {
@@ -334,7 +334,7 @@ struct ConversationBody: View {
             ForEach(thread) { m in
                 let mine = store.isMine(m.fromAddr)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text((texts[m.id] ?? m.preview).linked).font(.system(size: 16)).lineSpacing(2)
+                    Text((texts[m.id] ?? m.preview).tidy.linked).font(.system(size: 16)).lineSpacing(2)
                     Text(m.date.shortLabel).font(.system(size: 11.5)).opacity(0.55)
                 }
                 .foregroundStyle(mine ? pal.pillInk : pal.ink)
