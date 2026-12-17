@@ -65,17 +65,35 @@ extension String {
                 plain = (plain as NSString).replacingCharacters(in: m.range, with: label)
             }
         }
-        var out = AttributedString(plain)
+        // Each address found becomes a link; a long web address shows as its site only
+        // ("bnpparibas.com ↗"), the way the HTML hides it behind its words.
+        var out = AttributedString()
+        var at = plain.startIndex
         if let d = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) {
             for m in d.matches(in: plain, range: NSRange(plain.startIndex..., in: plain)) {
-                guard let url = m.url, let r = Range(m.range, in: plain), let ar = Range(r, in: out) else { continue }
-                out[ar].link = url
+                guard let url = m.url, let r = Range(m.range, in: plain) else { continue }
+                out += AttributedString(String(plain[at..<r.lowerBound]))
+                let text = String(plain[r])
+                var piece = AttributedString(text.count > 40 && url.host != nil ? Self.site(url) + " ↗" : text)
+                piece.link = url
+                out += piece
+                at = r.upperBound
             }
         }
+        out += AttributedString(String(plain[at...]))
         for (label, url) in labelled {
             if let r = out.range(of: label) { out[r].link = url }
         }
         return out
+    }
+
+    /// t3.messagerie.bnpparibas.com → bnpparibas.com
+    static func site(_ url: URL) -> String {
+        let parts = (url.host ?? "").split(separator: ".").map(String.init)
+        guard parts.count > 2 else { return parts.joined(separator: ".") }
+        let n = parts.count
+        let take = parts[n - 1].count == 2 && ["co", "com", "org", "net", "gouv"].contains(parts[n - 2]) ? 3 : 2
+        return parts[(n - take)...].joined(separator: ".")
     }
 
     /// The same number on every launch (Swift's hashValue changes per run).
