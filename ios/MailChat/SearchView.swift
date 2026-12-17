@@ -66,7 +66,7 @@ struct SearchView: View {
                             ForEach(store.contacts.prefix(12), id: \.addr) { c in
                                 Button { q = c.name } label: {
                                     VStack(spacing: 7) {
-                                        AvatarView(name: c.name, size: 56)
+                                        AvatarView(name: c.name, email: c.addr, size: 56)
                                         Text(c.name.split(separator: " ").first.map(String.init) ?? c.name)
                                             .font(.system(size: 12.5)).foregroundStyle(pal.ink).lineLimit(1).frame(width: 62)
                                     }

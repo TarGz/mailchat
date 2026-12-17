@@ -51,7 +51,7 @@ struct ComposeView: View {
                             ForEach(suggestions, id: \.addr) { c in
                                 Button { draft.to.append(c); toText = "" } label: {
                                     HStack(spacing: 12) {
-                                        AvatarView(name: c.name, size: 30)
+                                        AvatarView(name: c.name, email: c.addr, size: 30)
                                         VStack(alignment: .leading, spacing: 1) {
                                             Text(c.name).font(.system(size: 15.5)).foregroundStyle(pal.ink)
                                             Text(c.addr).font(.system(size: 13)).foregroundStyle(pal.muted)
@@ -157,7 +157,7 @@ struct FlowChips: View {
     var body: some View {
         ForEach(contacts, id: \.addr) { c in
             HStack(spacing: 7) {
-                AvatarView(name: c.name, size: 26)
+                AvatarView(name: c.name, email: c.addr, size: 26)
                 Text(c.name).font(.system(size: 15)).foregroundStyle(pal.ink).lineLimit(1)
                 Button { remove(c) } label: { Image(systemName: "xmark").font(.system(size: 11, weight: .bold)).foregroundStyle(pal.muted) }
             }

@@ -4,8 +4,11 @@ import SwiftUI
 struct AvatarView: View {
     @Environment(\.pal) private var pal
     let name: String
+    /// The sender's address: their photo or their site's logo replaces the letter when found.
+    var email: String?
     var badge: (letter: String, color: Color)?
     var size: CGFloat = 46
+    @State private var pic: Avatars.Pic?
 
     var body: some View {
         let hue = Double((name.lowercased().stableHash % 360 + 360) % 360) / 360
@@ -17,6 +20,23 @@ struct AvatarView: View {
                     .font(.system(size: size * 0.4, weight: .semibold))
                     .foregroundStyle(Color(hue: hue, saturation: 0.5, brightness: pal.dark ? 0.9 : 0.38))
             )
+            .overlay {
+                if let pic {
+                    if pic.logo {
+                        // A logo: a rounded tile on the card colour, as on the Mac.
+                        Image(uiImage: pic.image).resizable().scaledToFit().padding(size * 0.14)
+                            .frame(width: size, height: size)
+                            .background(pal.card, in: RoundedRectangle(cornerRadius: size * 0.28))
+                            .overlay(RoundedRectangle(cornerRadius: size * 0.28).stroke(pal.faint, lineWidth: 1))
+                    } else {
+                        Image(uiImage: pic.image).resizable().scaledToFill().frame(width: size, height: size).clipShape(Circle())
+                    }
+                }
+            }
+            .task(id: email) {
+                guard let email else { return }
+                pic = await Avatars.shared.pic(for: email)
+            }
             .overlay(alignment: .bottomTrailing) {
                 if let badge {
                     Text(badge.letter)
@@ -55,7 +75,7 @@ struct MailRow: View {
     var body: some View {
         let mark = pal.dark ? Color(hex: 0x6B5418) : Color(hex: 0xFCE3A6)
         HStack(alignment: .top, spacing: 12) {
-            AvatarView(name: m.who, badge: (store.letter(m.mailboxId), store.color(m.mailboxId)))
+            AvatarView(name: m.who, email: m.fromAddr, badge: (store.letter(m.mailboxId), store.color(m.mailboxId)))
             VStack(alignment: .leading, spacing: 2) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     (Text(highlighted(m.who, query, mark: mark))

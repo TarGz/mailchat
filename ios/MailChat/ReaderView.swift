@@ -63,7 +63,7 @@ struct ReaderView: View {
             Spacer()
             if m.count > 1 {
                 VStack(spacing: 3) {
-                    AvatarView(name: m.who, badge: (store.letter(m.mailboxId), store.color(m.mailboxId)), size: 30)
+                    AvatarView(name: m.who, email: m.fromAddr, badge: (store.letter(m.mailboxId), store.color(m.mailboxId)), size: 30)
                     Text(m.who).font(.system(size: 13, weight: .semibold)).foregroundStyle(pal.ink).lineLimit(1)
                 }
                 Spacer()
@@ -239,7 +239,7 @@ struct MailCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 12) {
-                AvatarView(name: m.who, badge: (store.letter(m.mailboxId), store.color(m.mailboxId)), size: 52)
+                AvatarView(name: m.who, email: m.fromAddr, badge: (store.letter(m.mailboxId), store.color(m.mailboxId)), size: 52)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(m.who).font(.system(size: 16.5, weight: .semibold)).foregroundStyle(pal.ink)
                     Text(m.fromAddr).font(.system(size: 13.5)).foregroundStyle(pal.muted)
