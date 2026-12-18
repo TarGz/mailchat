@@ -2713,6 +2713,9 @@ impl App {
         let pos = order.iter().position(|&x| x == id);
         let mut go: Option<usize> = None;
         let mut step = 0;
+        // HTML / Text: only for a mail that has a designed version.
+        let has_html = self.html_page(id).is_some();
+        let mut flip_view = false;
         top.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             egui::Frame::none().fill(pal.card).rounding(15.0).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
@@ -2725,7 +2728,28 @@ impl App {
                     step = -1;
                 }
             });
+            if has_html {
+                ui.add_space(10.0);
+                egui::Frame::none().fill(pal.card).rounding(15.0).inner_margin(egui::Margin::same(3.0)).show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    // Right to left: Text first, then HTML.
+                    for (label, on) in [("Text", !self.original_view), ("HTML", self.original_view)] {
+                        let g = ui.fonts(|f| f.layout_no_wrap(label.to_string(), FontId::proportional(12.5), if on { pal.ink } else { pal.muted }));
+                        let (r, resp) = ui.allocate_exact_size(vec2(g.size().x + 22.0, 24.0), Sense::click());
+                        if on {
+                            ui.painter().rect_filled(r, 12.0, pal.hover);
+                        }
+                        ui.painter().galley(r.center() - g.size() / 2.0, g, pal.ink);
+                        if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !on {
+                            flip_view = true;
+                        }
+                    }
+                });
+            }
         });
+        if flip_view {
+            self.original_view = !self.original_view;
+        }
         // Reading a search result: next and previous follow the results.
         if step != 0 && self.results.is_some() {
             self.step_result(step);
@@ -2857,10 +2881,6 @@ impl App {
             if icon_button(ui, pal, star, 34.0, false).on_hover_text("Star").clicked() {
                 self.toggle_star(id);
             }
-            let to = match self.cfg.todo.target { sync::TodoTarget::Reminders => "Reminders", sync::TodoTarget::OpenTodo => "OpenTodo" };
-            if icon_button(ui, pal, Icon::CheckCircle, 34.0, false).on_hover_text(format!("Add to todo · {to} (T)")).clicked() {
-                self.add_todo(id, t);
-            }
             if m.found.is_none() && m.folder == Folder::Inbox && icon_button(ui, pal, Icon::Clock, 34.0, false).on_hover_text("Snooze").clicked() {
                 self.open_snooze(id, now);
             }
@@ -2884,8 +2904,18 @@ impl App {
         egui::popup::popup_above_or_below_widget(&bar, menu_id, &more, egui::AboveOrBelow::Above, egui::PopupCloseBehavior::CloseOnClick, |ui| {
             ui.set_min_width(230.0);
             ui.spacing_mut().item_spacing.y = 0.0;
+            if menu_item(ui, pal, "Reply All", "", false) {
+                self.reply_as(id, ReplyMode::ReplyAll);
+            }
+            if menu_item(ui, pal, "Forward", "", false) {
+                self.reply_as(id, ReplyMode::Forward);
+            }
             if menu_item(ui, pal, if m.unread { "Mark as read" } else { "Mark as unread" }, "U", false) {
                 self.set_unread(&[id], !m.unread);
+            }
+            let to = match self.cfg.todo.target { sync::TodoTarget::Reminders => "Reminders", sync::TodoTarget::OpenTodo => "OpenTodo" };
+            if menu_item(ui, pal, &format!("Add to todo · {to}"), "T", false) {
+                self.add_todo(id, t);
             }
             if m.folder == Folder::Spam {
                 if menu_item(ui, pal, "Not spam", "!", false) {
@@ -4001,6 +4031,17 @@ impl App {
         }
         self.outbox.push(Outgoing { id, sending: false, draft, send_at: t + UNDO_SEND_SECONDS });
         self.toast = Some(Toast { text: String::new(), until: t + UNDO_SEND_SECONDS, undo: Some(UndoAction::CancelSend(id)) });
+    }
+
+    /// Open the reply panel already set to Reply All or Forward.
+    fn reply_as(&mut self, id: usize, mode: ReplyMode) {
+        self.open_reply(id);
+        if self.compose.open {
+            if let Some(i) = self.idx(id) {
+                let m = self.msgs[i].clone();
+                self.set_mode(mode, &m);
+            }
+        }
     }
 
     /// Reply / Reply All / Forward: who it goes to and what the subject says.

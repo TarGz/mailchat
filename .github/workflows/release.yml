@@ -1,10 +1,10 @@
 name: Release
 
-# Push a tag like v0.2.0 to build Lofimail for Apple silicon and Intel, join both into one
-# universal app, zip it and attach it to a GitHub Release for that tag.
+# Builds Lofimail for Apple silicon and Intel, joins both into one universal app, zips it and
+# attaches it to a GitHub Release. Run by hand only: GitHub Mac runners were too often busy.
+# The usual way is scripts/release-mac.sh, on a Mac.
 on:
-  push:
-    tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
   contents: write
