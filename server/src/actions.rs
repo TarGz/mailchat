@@ -1,5 +1,5 @@
 // What the iPhone does to a mail, done on the mail server: read, unread, star, unstar,
-// archive, spam. Same IMAP calls as the Mac app (app/src/sync.rs, apply_change).
+// archive, spam, trash. Same IMAP calls as the Mac app (app/src/sync.rs, apply_change).
 use crate::fetch::{connect, Imap};
 
 type Session = imap::Session<native_tls::TlsStream<std::net::TcpStream>>;
@@ -12,6 +12,7 @@ pub enum Action {
     Unstar,
     Archive,
     Spam,
+    Trash,
 }
 
 impl Action {
@@ -23,13 +24,14 @@ impl Action {
             "unstar" => Action::Unstar,
             "archive" => Action::Archive,
             "spam" => Action::Spam,
+            "trash" => Action::Trash,
             _ => return None,
         })
     }
 
-    /// Archive and spam take the mail out of the Inbox.
+    /// Archive, spam and trash take the mail out of the Inbox.
     pub fn leaves_inbox(self) -> bool {
-        matches!(self, Action::Archive | Action::Spam)
+        matches!(self, Action::Archive | Action::Spam | Action::Trash)
     }
 }
 
@@ -49,8 +51,13 @@ pub fn apply(imap: &Imap, password: &str, uid: u32, action: Action) -> Result<()
                 };
                 s.uid_store(&set, q).map_err(|e| e.to_string())?;
             }
-            Action::Archive | Action::Spam => {
-                let target = find_box(&mut s, action).ok_or(if action == Action::Archive { "No Archive folder on the mail server" } else { "No Spam folder on the mail server" })?;
+            Action::Archive | Action::Spam | Action::Trash => {
+                let missing = match action {
+                    Action::Archive => "No Archive folder on the mail server",
+                    Action::Spam => "No Spam folder on the mail server",
+                    _ => "No Trash folder on the mail server",
+                };
+                let target = find_box(&mut s, action).ok_or(missing)?;
                 s.select("INBOX").map_err(|e| format!("Can't open the Inbox: {e}"))?;
                 move_only(&mut s, &set, &target)?;
             }
@@ -77,12 +84,13 @@ fn move_only(s: &mut Session, set: &str, target: &str) -> Result<(), String> {
     s.uid_expunge(set).map(|_| ()).map_err(|e| e.to_string())
 }
 
-/// The archive or spam folder: by the flag the server gives it (\Archive, Gmail's \All,
-/// \Junk), else by the usual names.
+/// The archive, spam or trash folder: by the flag the server gives it (\Archive, Gmail's
+/// \All, \Junk, \Trash), else by the usual names.
 fn find_box(s: &mut Session, action: Action) -> Option<String> {
     let names = s.list(Some(""), Some("*")).ok()?;
     let (flags, words): (&[&str], &[&str]) = match action {
         Action::Archive => (&["\\archive", "\\all"], &["archive", "archives", "all mail"]),
+        Action::Trash => (&["\\trash"], &["trash", "deleted items", "deleted messages", "bin", "corbeille"]),
         _ => (&["\\junk"], &["junk", "spam", "junk e-mail", "junk email", "pourriel"]),
     };
     for flag in flags {

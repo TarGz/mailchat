@@ -28,6 +28,8 @@ struct Root: View {
     @Environment(Appearance.self) private var look
     @Environment(\.colorScheme) private var scheme
     @Environment(\.scenePhase) private var phase
+    /// Regular width (an iPad): compose in a centred sheet over the list, not full screen.
+    @Environment(\.horizontalSizeClass) private var size
 
     var body: some View {
         @Bindable var router = router
@@ -48,7 +50,10 @@ struct Root: View {
         .animation(.snappy, value: store.toast?.id)
         .environment(\.pal, pal)
         .tint(pal.ink)
-        .fullScreenCover(item: $router.draft) { d in
+        .fullScreenCover(item: size == .regular ? .constant(nil) : $router.draft) { d in
+            ComposeView(draft: d).environment(\.pal, pal)
+        }
+        .sheet(item: size == .regular ? $router.draft : .constant(nil)) { d in
             ComposeView(draft: d).environment(\.pal, pal)
         }
         .onChange(of: session.token) { _, t in if t == nil { router.path = NavigationPath() } }

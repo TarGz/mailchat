@@ -203,6 +203,12 @@ final class Store {
 
     func archive(_ m: Mail, token: String?) { remove(m, "archive", "Archived", token) }
     func spam(_ m: Mail, token: String?) { remove(m, "spam", "Moved to Spam", token) }
+    func trash(_ m: Mail, token: String?) { remove(m, "trash", "Deleted", token) }
+
+    /// Unread mail still shown, in one mailbox or in all of them.
+    func unreadCount(_ mailbox: Int64?) -> Int {
+        all.filter { $0.unread && !hidden.contains($0.id) && (mailbox == nil || $0.mailboxId == mailbox) }.count
+    }
 
     private func remove(_ m: Mail, _ action: String, _ text: String, _ token: String?) {
         let ids = thread(m).map(\.id)

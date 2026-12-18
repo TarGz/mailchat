@@ -52,7 +52,7 @@ struct ReaderView: View {
                 }
                 edges
                 pullHint
-                Group { if m.count > 1 { replyBar(m) } else { bottomBar(m) } }
+                Group { if m.count > 1 { replyBar(m) } else if wide { wideBar(m) } else { bottomBar(m) } }
                     .frame(maxWidth: wide ? 724 : .infinity)
             }
         }
@@ -92,7 +92,9 @@ struct ReaderView: View {
                 }
                 .background(pal.card, in: Capsule()).cardShadow(pal)
             }
-            RoundButton(icon: m.starred ? "star.fill" : "star", on: m.starred) { store.toggleStar(m, token: session.token) }
+            if !wide || m.count > 1 {
+                RoundButton(icon: m.starred ? "star.fill" : "star", on: m.starred) { store.toggleStar(m, token: session.token) }
+            }
         }
         .padding(.horizontal, wide ? 24 : 16).padding(.top, 8).padding(.bottom, 6)
     }
@@ -199,6 +201,55 @@ struct ReaderView: View {
         .padding(.horizontal, 12).padding(.bottom, 4)
     }
 
+    /// iPad, as on the Mac: Archive, Star, Spam and "…" in one capsule, then Reply.
+    private func wideBar(_ m: Mail) -> some View {
+        HStack(spacing: 10) {
+            HStack(spacing: 0) {
+                barButton("archivebox", "Archive") { leave(.archive) }
+                barButton(m.starred ? "star.fill" : "star", m.starred ? "Remove from Starred" : "Star", tint: m.starred ? pal.amber : nil) { store.toggleStar(m, token: session.token) }
+                barButton("xmark.octagon", "Move to Spam") { leave(.spam) }
+                Menu { moreItems(m) } label: {
+                    Image(systemName: "ellipsis").font(.system(size: 18, weight: .semibold)).foregroundStyle(pal.ink).frame(width: 52, height: 56)
+                }
+                .accessibilityLabel("More")
+            }
+            .padding(.horizontal, 6)
+            .background(pal.card, in: Capsule()).cardShadow(pal)
+            Button { router.reply(to: m) } label: {
+                Label("Reply", systemImage: "arrowshape.turn.up.left")
+                    .font(.system(size: 16, weight: .semibold)).foregroundStyle(pal.pillInk)
+                    .frame(width: 160, height: 56).background(pal.pill, in: Capsule())
+            }
+            .buttonStyle(Press())
+        }
+        .padding(.bottom, 4)
+    }
+
+    private func barButton(_ icon: String, _ label: String, tint: Color? = nil, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon).font(.system(size: 19, weight: .medium)).foregroundStyle(tint ?? pal.ink).frame(width: 52, height: 56)
+        }
+        .buttonStyle(Press())
+        .accessibilityLabel(label)
+    }
+
+    /// What is not one of the everyday actions.
+    @ViewBuilder private func moreItems(_ m: Mail) -> some View {
+        Button { withFull(m) { full in router.replyAll(to: m, full: full, mine: store.isMine) } } label: { Label("Reply All", systemImage: "arrowshape.turn.up.left.2") }
+        Button { withFull(m) { full in router.forward(m, text: full.plain) } } label: { Label("Forward", systemImage: "arrowshape.turn.up.right") }
+        Button { store.setRead(m, false, token: session.token); dismiss() } label: { Label("Mark as Unread", systemImage: "envelope.badge") }
+        Divider()
+        Button(role: .destructive) { leave(.trash) } label: { Label("Delete", systemImage: "trash") }
+    }
+
+    /// The whole mail (who it went to, its text), then do something with it.
+    private func withFull(_ m: Mail, _ then: @escaping (API.Message) -> Void) {
+        Task {
+            guard let token = session.token else { return }
+            do { then(try await API.message(token: token, id: m.id)) } catch { store.toast = Toast(text: error.localizedDescription) }
+        }
+    }
+
     private func replyBar(_ m: Mail) -> some View {
         HStack(alignment: .bottom, spacing: 10) {
             TextField("Reply to \(m.who.split(separator: " ").first.map(String.init) ?? m.who)…", text: $reply, axis: .vertical)
@@ -216,18 +267,22 @@ struct ReaderView: View {
 
     // MARK: actions
 
-    private enum Leave { case archive, spam }
+    private enum Leave { case archive, spam, trash }
 
     private func leave(_ how: Leave) {
         guard let m = store.mail(id) else { return }
         let n = next
-        withAnimation(.easeIn(duration: 0.22)) { drag = how == .archive ? -600 : 600 }
+        withAnimation(.easeIn(duration: 0.22)) { drag = how == .spam ? 600 : -600 }
         Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(220))
-            if how == .archive { store.archive(m, token: session.token) } else { store.spam(m, token: session.token) }
+            switch how {
+            case .archive: store.archive(m, token: session.token)
+            case .spam: store.spam(m, token: session.token)
+            case .trash: store.trash(m, token: session.token)
+            }
             drag = 0
             if let n {
-                enter = how == .archive ? .trailing : .leading
+                enter = how == .spam ? .leading : .trailing
                 withAnimation(.snappy) { id = n.id }
             } else {
                 dismiss()

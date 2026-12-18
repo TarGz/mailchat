@@ -1,7 +1,8 @@
 import SwiftUI
 
-/// Home on iPad, laid out as on the Mac: the mailbox, a wide search, Settings and Compose on
-/// top; the tabs with their unread count and the list tools below; then one line per mail.
+/// Home on iPad, laid out as on the Mac: the mailbox menu, a wide search and Compose on top;
+/// the tabs with their unread count, the sync time and one "…" for the list tools below; then
+/// one line per mail. Settings are in the mailbox menu, behind the gear.
 struct WideHome: View {
     @Environment(Session.self) private var session
     @Environment(Store.self) private var store
@@ -12,6 +13,7 @@ struct WideHome: View {
     @Binding var picking: Bool
     let reload: () async -> Void
     @State private var unreadOnly = false
+    @State private var menuOpen = false
 
     private static let tabs: [(Tab, String, String)] = [(.today, "Today", "clock"), (.people, "People", "bookmark.fill"), (.orders, "Orders", "creditcard"), (.others, "Others", "doc.text"), (.starred, "Starred", "star")]
 
@@ -34,7 +36,7 @@ struct WideHome: View {
 
     private var topBar: some View {
         HStack(spacing: 12) {
-            Button { picking = true } label: {
+            Button { menuOpen = true } label: {
                 HStack(spacing: 8) {
                     if let only = store.only { RoundedRectangle(cornerRadius: 4).fill(store.color(only)).frame(width: 12, height: 12) }
                     Text(store.only.flatMap { id in store.mailboxes.first { $0.id == id }?.email } ?? "All Inboxes")
@@ -45,6 +47,9 @@ struct WideHome: View {
                 .foregroundStyle(pal.ink)
             }
             .buttonStyle(.plain)
+            .popover(isPresented: $menuOpen, arrowEdge: .top) {
+                WideMailboxMenu(tab: $tab, close: { menuOpen = false }).environment(\.pal, pal)
+            }
             Button { router.path.append(Route.search) } label: {
                 HStack(spacing: 10) {
                     Image(systemName: "magnifyingglass")
@@ -56,7 +61,6 @@ struct WideHome: View {
                 .background(pal.card, in: Capsule()).cardShadow(pal)
             }
             .buttonStyle(Press())
-            RoundButton(icon: "gearshape", size: 46) { router.path.append(Route.settings) }
             Button { router.draft = Draft(mailbox: store.only ?? store.mailboxes.first?.id) } label: {
                 Label("Compose", systemImage: "square.and.pencil")
                     .font(.system(size: 15.5, weight: .semibold)).foregroundStyle(pal.pillInk)
@@ -94,36 +98,36 @@ struct WideHome: View {
         .background(pal.card, in: Capsule()).cardShadow(pal)
     }
 
+    /// The sync time, then one "…" with the list tools.
     private func tools(_ narrow: Bool) -> some View {
-        HStack(spacing: 2) {
-            tool(unreadOnly ? "envelope.badge.fill" : "envelope.badge", on: unreadOnly) { withAnimation(.snappy) { unreadOnly.toggle() } }
-                .accessibilityLabel("Show unread mail only")
-            tool("checkmark.circle") {
-                let n = store.list(tab).filter(\.unread).count
-                withAnimation { store.markAllRead(tab, token: session.token) }
-                store.toast = Toast(text: n == 0 ? "Everything is already read" : "\(n) marked as read")
-            }
-            .accessibilityLabel("Mark all as read")
-            if !narrow, let at = store.mailboxes.compactMap(\.last_sync).max() {
+        HStack(spacing: 10) {
+            if let at = store.mailboxes.compactMap(\.last_sync).max() {
                 HStack(spacing: 6) {
                     Circle().fill(pal.green).frame(width: 7, height: 7)
                     Text("Synced " + Date(timeIntervalSince1970: TimeInterval(at)).formatted(date: .omitted, time: .shortened))
                 }
-                .font(.system(size: 13)).foregroundStyle(pal.muted).padding(.horizontal, 8)
+                .font(.system(size: 13)).foregroundStyle(pal.muted)
             }
-            tool("arrow.clockwise") { Task { await reload() } }
-                .accessibilityLabel("Refresh")
+            Menu {
+                Toggle(isOn: Binding(get: { unreadOnly }, set: { v in withAnimation(.snappy) { unreadOnly = v } })) {
+                    Label("Unread Only", systemImage: "envelope.badge")
+                }
+                Divider()
+                Button {
+                    let n = store.list(tab).filter(\.unread).count
+                    withAnimation { store.markAllRead(tab, token: session.token) }
+                    store.toast = Toast(text: n == 0 ? "Everything is already read" : "\(n) marked as read")
+                } label: { Label("Mark All as Read", systemImage: "checkmark.circle") }
+                Button {
+                    store.list(tab).filter { !$0.unread }.forEach { store.archive($0, token: session.token) }
+                } label: { Label("Archive All Read Mail", systemImage: "archivebox") }
+                Button { Task { await reload() } } label: { Label("Refresh Now", systemImage: "arrow.clockwise") }
+            } label: {
+                Image(systemName: "ellipsis").font(.system(size: 17, weight: .semibold)).foregroundStyle(pal.ink)
+                    .frame(width: 44, height: 44).background(pal.card, in: Circle()).cardShadow(pal)
+            }
+            .accessibilityLabel("List tools")
         }
-        .padding(.horizontal, 6).padding(.vertical, 3)
-        .background(pal.card, in: Capsule()).cardShadow(pal)
-    }
-
-    private func tool(_ icon: String, on: Bool = false, _ action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: icon).font(.system(size: 16, weight: .medium)).foregroundStyle(pal.ink)
-                .frame(width: 40, height: 40).background(on ? pal.faint : .clear, in: Circle())
-        }
-        .buttonStyle(Press())
     }
 
     private func list(_ narrow: Bool) -> some View {
@@ -255,5 +259,61 @@ extension View {
     /// A row of the iPad list: no inset, no separator.
     func wideRow() -> some View {
         listRowInsets(EdgeInsets()).listRowSeparator(.hidden)
+    }
+}
+
+/// The mailbox menu on iPad, as on the Mac: All Inboxes and Starred, each mailbox with a dot
+/// when it has unread mail, then Add Account and the gear for Settings.
+struct WideMailboxMenu: View {
+    @Environment(Store.self) private var store
+    @Environment(Router.self) private var router
+    @Environment(\.pal) private var pal
+    @Binding var tab: Tab
+    let close: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            let n = store.unreadCount(nil)
+            row("tray.2", "All Inboxes", on: store.only == nil && tab != .starred, detail: n > 0 ? "\(n) new" : nil) { store.only = nil; if tab == .starred { tab = .today } }
+            row("star", "Starred", on: tab == .starred) { tab = .starred }
+            Divider().padding(.vertical, 6)
+            ForEach(store.mailboxes) { b in
+                row("envelope", b.email, on: store.only == b.id, dot: store.unreadCount(b.id) > 0) { store.only = b.id; if tab == .starred { tab = .today } }
+            }
+            Divider().padding(.vertical, 6)
+            HStack {
+                Button { close(); router.path.append(Route.addMailbox) } label: {
+                    Label("Add Account", systemImage: "plus").font(.system(size: 15.5)).foregroundStyle(pal.muted)
+                }
+                Spacer()
+                Button { close(); router.path.append(Route.settings) } label: {
+                    Image(systemName: "gearshape").font(.system(size: 18)).foregroundStyle(pal.muted).frame(width: 40, height: 40)
+                }
+                .accessibilityLabel("Settings")
+            }
+            .buttonStyle(.plain)
+            .padding(.leading, 14).padding(.trailing, 4)
+        }
+        .padding(8)
+        .frame(width: 340)
+        .background(pal.card)
+        .presentationCompactAdaptation(.popover)
+    }
+
+    private func row(_ icon: String, _ title: String, on: Bool, detail: String? = nil, dot: Bool = false, _ pick: @escaping () -> Void) -> some View {
+        Button { pick(); close() } label: {
+            HStack(spacing: 12) {
+                Image(systemName: icon).font(.system(size: 15)).foregroundStyle(pal.ink)
+                    .frame(width: 34, height: 34).background(on ? pal.card : pal.soft, in: Circle())
+                Text(title).font(.system(size: 16, weight: on ? .semibold : .regular)).foregroundStyle(on ? pal.ink : pal.muted).lineLimit(1)
+                if dot { Circle().fill(pal.rust).frame(width: 6, height: 6) }
+                Spacer()
+                if let detail { Text(detail).font(.system(size: 15, weight: .medium)).foregroundStyle(pal.rust) }
+            }
+            .padding(.leading, 8).padding(.trailing, 14).frame(height: 48)
+            .background(on ? pal.soft : .clear, in: RoundedRectangle(cornerRadius: 16))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 }
