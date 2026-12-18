@@ -303,7 +303,7 @@ struct WideMailboxMenu: View {
             HStack(spacing: 0) {
                 ForEach(Self.folders, id: \.0) { key, label, icon in
                     Button { pick(key, nil); close() } label: {
-                        Image(systemName: icon).font(.system(size: 19)).foregroundStyle(store.folder == key ? pal.ink : pal.sub)
+                        Image(systemName: icon).font(.system(size: 19)).foregroundStyle(pal.ink)
                             .frame(width: 44, height: 44)
                             .background(store.folder == key ? pal.soft : .clear, in: Circle())
                             .frame(maxWidth: .infinity, minHeight: 46)

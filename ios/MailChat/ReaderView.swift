@@ -19,7 +19,9 @@ struct ReaderView: View {
     /// The "…" menu: over the bottom bar, or under the conversation's top "…".
     @State private var menu: Edge?
     @State private var snoozing = false
-    @State private var snoozeDetent: PresentationDetent = .height(382)
+    /// The snooze sheet, as tall as its choices: one row less once "Later today" has gone.
+    static var snoozeHeight: CGFloat { SnoozeSheet.choices().count >= 4 ? 382 : 382 - 46 }
+    @State private var snoozeDetent: PresentationDetent = .height(ReaderView.snoozeHeight)
     @State private var reply = ""
     /// The whole mail shown, for the HTML / Text switch.
     @State private var full: API.Message?
@@ -66,7 +68,7 @@ struct ReaderView: View {
                         .transition(.asymmetric(insertion: .move(edge: enter).combined(with: .opacity), removal: .opacity))
                 }
                 edges
-                if m.count == 1 && m.folder != "spam" { nextHint.padding(.bottom, 56 + 15) }
+                if m.count == 1 && m.folder != "spam" && full?.event == nil { nextHint.padding(.bottom, 56 + 15) }
                 if menu != nil { pal.dim.ignoresSafeArea().onTapGesture(perform: closeMenu).transition(.opacity) }
                 Group {
                     if m.count > 1 { replyBar(m) } else if m.folder == "spam" { spamBar(m) } else if wide { wideBar(m) } else { bottomBar(m) }
@@ -95,7 +97,7 @@ struct ReaderView: View {
                 snoozing = false
                 leave(.snooze(until))
             }
-            .presentationDetents([.height(382), .large], selection: $snoozeDetent)
+            .presentationDetents([.height(ReaderView.snoozeHeight), .large], selection: $snoozeDetent)
             .presentationDragIndicator(.visible)
             .presentationCornerRadius(28)
             .presentationBackground(pal.card)
@@ -265,7 +267,7 @@ struct ReaderView: View {
                     // Opened from Snoozed: back to the Inbox now.
                     barButton("clock.fill", "Unsnooze", tint: pal.rust) { store.unsnooze(m, token: session.token) }
                 } else {
-                    barButton("clock", "Snooze") { snoozeDetent = .height(382); snoozing = true }
+                    barButton("clock", "Snooze") { snoozeDetent = .height(ReaderView.snoozeHeight); snoozing = true }
                 }
                 Button { withAnimation(.snappy(duration: 0.2)) { menu = menu == nil ? .bottom : nil } } label: {
                     Image(systemName: "ellipsis").font(.system(size: 18, weight: .semibold))
@@ -519,7 +521,8 @@ struct MailCard: View {
                     Text("\(spam ? m.fromAddr : "to me") · \(m.date.shortLabel)").font(.system(size: 13)).foregroundStyle(pal.muted).lineLimit(1)
                 }
                 Spacer(minLength: 8)
-                if !spam { CategoryTag(category: m.category) }
+                // An invitation shows its card instead of a category.
+                if !spam && full?.event == nil { CategoryTag(category: m.category) }
             }
             Text(m.subject.isEmpty ? "(no subject)" : m.subject)
                 .font(.system(size: 24, weight: .bold)).foregroundStyle(pal.ink)
@@ -586,7 +589,7 @@ struct MailCard: View {
     /// A file of the mail: icon, name, size, and the download arrow.
     private func attachment(_ a: API.Attachment) -> some View {
         HStack(spacing: 10) {
-            Image(systemName: "doc").font(.system(size: 17)).foregroundStyle(pal.ink).frame(width: 20)
+            Image(systemName: "doc").font(.system(size: 17)).foregroundStyle(pal.rust).frame(width: 20)
             VStack(alignment: .leading, spacing: 0) {
                 Text(a.name).font(.system(size: 14.5, weight: .semibold)).foregroundStyle(pal.ink).lineLimit(1)
                 Text(ByteCountFormatter.string(fromByteCount: a.size, countStyle: .file)).font(.system(size: 12.5)).foregroundStyle(pal.muted)
@@ -670,7 +673,7 @@ struct InviteCard: View {
                 .foregroundStyle(pal.rust)
                 .frame(width: 54, height: 53)
                 .background(pal.rustBg, in: RoundedRectangle(cornerRadius: 12))
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: 0) {
                     Text(event.summary.isEmpty ? m.subject : event.summary).font(.system(size: 16, weight: .semibold)).foregroundStyle(pal.ink).lineLimit(2)
                     if !when.isEmpty { Text(when).font(.system(size: 13.5)).foregroundStyle(pal.muted) }
                 }

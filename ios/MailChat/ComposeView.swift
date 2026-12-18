@@ -208,7 +208,7 @@ struct ComposeView: View {
 
     /// A person on the message: their name on blue, and × to take them off.
     private func chip(_ c: Contact, remove: @escaping () -> Void) -> some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 6) {
             Text(c.name).font(.system(size: 14, weight: .medium)).lineLimit(1)
             Button(action: remove) { Image(systemName: "xmark").font(.system(size: 10, weight: .bold)).frame(width: 12, height: 12) }
                 .buttonStyle(.plain)
@@ -222,7 +222,7 @@ struct ComposeView: View {
     /// An attached file: "name · size" and ×.
     private func fileChip(_ f: Draft.File) -> some View {
         HStack(spacing: 8) {
-            Image(systemName: "doc").font(.system(size: 13)).frame(width: 16)
+            Image(systemName: "doc").font(.system(size: 13)).foregroundStyle(pal.rust).frame(width: 16)
             Text("\(f.name) · \(ByteCountFormatter.string(fromByteCount: Int64(f.data.count), countStyle: .file))")
                 .font(.system(size: 13.5, weight: .medium)).lineLimit(1)
             Button { draft.files.removeAll { $0.id == f.id } } label: {
