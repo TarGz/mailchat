@@ -7,13 +7,15 @@
 //   MAILCHAT_INVITE  the code needed to create a Lofimail account; unset: no one can sign up
 //   APNS_*           notifications to the iPhone app: see push.rs
 mod actions;
+mod calendar;
 mod crypto;
 mod db;
 mod fetch;
+mod mail;
 mod push;
 mod send;
 
-use axum::extract::{Path, Query, State};
+use axum::extract::{DefaultBodyLimit, Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
@@ -136,40 +138,118 @@ async fn add_device(State(app): State<App>, h: HeaderMap, Json(b): Json<Device>)
 }
 
 #[derive(Deserialize)]
+struct Attachment {
+    name: String,
+    mime: String,
+    /// base64
+    data: String,
+}
+
+#[derive(Deserialize)]
 struct SendBody {
     mailbox: i64,
+    #[serde(default)]
     to: Vec<String>,
+    #[serde(default)]
+    cc: Vec<String>,
+    #[serde(default)]
+    bcc: Vec<String>,
+    #[serde(default)]
     subject: String,
+    #[serde(default)]
     text: String,
+    html: Option<String>,
+    #[serde(default)]
+    attachments: Vec<Attachment>,
+    /// Our id of the mail answered.
+    in_reply_to: Option<i64>,
+}
+
+/// Sending and drafts take files: up to this much JSON (files are base64, a third bigger).
+const BIG_BODY: usize = 40 * 1024 * 1024;
+
+fn clean(list: &[String]) -> Vec<String> {
+    list.iter().map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect()
+}
+
+/// The mail to build from the request: its files decoded, and In-Reply-To / References
+/// taken from the mail answered.
+fn outgoing(app: &App, user: i64, from: String, b: SendBody) -> Result<send::Out, (StatusCode, Json<Value>)> {
+    use base64::Engine;
+    let mut files = Vec::new();
+    for a in b.attachments {
+        let data = base64::engine::general_purpose::STANDARD
+            .decode(a.data.trim())
+            .map_err(|_| fail(StatusCode::BAD_REQUEST, format!("“{}” isn't valid base64", a.name)))?;
+        files.push((a.name, a.mime, data));
+    }
+    let (mut in_reply_to, mut references) = (None, None);
+    if let Some(orig) = b.in_reply_to {
+        // The mail answered may be gone by now (moved, out of the window): then the reply
+        // goes without them rather than not at all.
+        let raw = mail::raw_of(app, user, orig).unwrap_or_default();
+        if let Some(msg) = mail_parser::MessageParser::default().parse(&raw) {
+            if let Some(id) = msg.message_id() {
+                let id = format!("<{id}>");
+                let mut refs: Vec<String> = msg.references().as_text_list().unwrap_or_default().iter().map(|r| format!("<{r}>")).collect();
+                refs.push(id.clone());
+                in_reply_to = Some(id);
+                references = Some(refs.join(" "));
+            }
+        }
+    }
+    Ok(send::Out {
+        from,
+        to: clean(&b.to),
+        cc: clean(&b.cc),
+        bcc: clean(&b.bcc),
+        subject: b.subject,
+        text: b.text,
+        html: b.html.filter(|h| !h.trim().is_empty()),
+        attachments: files,
+        in_reply_to,
+        references,
+    })
 }
 
 /// Send a mail from one of the user's mailboxes.
 async fn send_mail(State(app): State<App>, h: HeaderMap, Json(b): Json<SendBody>) -> Res {
     let user = user_of(&app, &h)?;
-    let to: Vec<String> = b.to.iter().map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect();
-    if to.is_empty() {
+    if clean(&b.to).is_empty() && clean(&b.cc).is_empty() && clean(&b.bcc).is_empty() {
         return Err(fail(StatusCode::BAD_REQUEST, "Add someone to send it to"));
     }
-    let (imap, email, sealed) = {
-        let db = app.db.lock().unwrap();
-        db.query_row("SELECT host, port, username, email, pw_sealed FROM mailboxes WHERE id = ?1 AND user_id = ?2", rusqlite::params![b.mailbox, user], |r| {
-            Ok((fetch::Imap { host: r.get(0)?, port: r.get::<_, i64>(1)? as u16, username: r.get(2)? }, r.get::<_, String>(3)?, r.get::<_, Vec<u8>>(4)?))
-        })
-        .map_err(|_| fail(StatusCode::NOT_FOUND, "No such mailbox"))?
-    };
-    let password = String::from_utf8_lossy(&app.key.open(&sealed).map_err(internal)?).to_string();
-    let out = send::Out { from: email.clone(), to, subject: b.subject, text: b.text };
-    let r = tokio::task::spawn_blocking(move || send::send(&imap, &password, &out)).await.map_err(internal)?;
+    let mailbox = b.mailbox;
+    let (imap, email, password) = mail::mailbox_of(&app, user, mailbox)?;
+    let out = outgoing(&app, user, email, b)?;
+    let msg = send::build(&out, false).map_err(|e| fail(StatusCode::BAD_REQUEST, e))?;
+    let r = tokio::task::spawn_blocking(move || send::deliver(&imap, &password, &msg, true)).await.map_err(internal)?;
     match r {
         Ok(()) => {
-            println!("[send] mailbox {} sent a mail", b.mailbox);
+            println!("[send] mailbox {mailbox} sent a mail");
             Ok(Json(json!({ "ok": true })))
         }
         Err(e) => {
-            println!("[send] mailbox {}: {e}", b.mailbox);
+            println!("[send] mailbox {mailbox}: {e}");
             Err(fail(StatusCode::BAD_GATEWAY, format!("Not sent: {e}")))
         }
     }
+}
+
+/// Keep a draft in the mailbox's Drafts folder; it shows in the drafts list after the fetch
+/// that follows.
+async fn save_draft(State(app): State<App>, h: HeaderMap, Json(b): Json<SendBody>) -> Res {
+    let user = user_of(&app, &h)?;
+    let mailbox = b.mailbox;
+    let (imap, email, password) = mail::mailbox_of(&app, user, mailbox)?;
+    let out = outgoing(&app, user, email, b)?;
+    let msg = send::build(&out, true).map_err(|e| fail(StatusCode::BAD_REQUEST, e))?;
+    let r = tokio::task::spawn_blocking(move || send::save_draft(&imap, &password, &msg)).await.map_err(internal)?;
+    if let Err(e) = r {
+        println!("[drafts] mailbox {mailbox}: {e}");
+        return Err(fail(StatusCode::BAD_GATEWAY, format!("Draft not saved: {e}")));
+    }
+    sync_soon(&app, mailbox);
+    Ok(Json(json!({ "ok": true })))
 }
 
 #[derive(Deserialize)]
@@ -373,87 +453,63 @@ async fn change_password(State(app): State<App>, h: HeaderMap, Path(id): Path<i6
     Ok(Json(json!({ "ok": true })))
 }
 
-#[derive(Deserialize)]
-struct ListQuery {
-    mailbox: Option<i64>,
-    before: Option<i64>,
-    limit: Option<i64>,
-}
-
-/// The newest mail first, from all the account's mailboxes or one; `before` (a date) pages back.
-async fn messages(State(app): State<App>, h: HeaderMap, Query(q): Query<ListQuery>) -> Res {
-    let user = user_of(&app, &h)?;
-    let db = app.db.lock().unwrap();
-    let mut st = db
-        .prepare(
-            "SELECT m.id, m.mailbox_id, b.email, m.from_name, m.from_addr, m.subject, m.date, m.preview, m.unread, m.starred
-             FROM messages m JOIN mailboxes b ON b.id = m.mailbox_id
-             WHERE b.user_id = ?1 AND (?2 IS NULL OR m.mailbox_id = ?2) AND (?3 IS NULL OR m.date < ?3)
-             ORDER BY m.date DESC LIMIT ?4",
-        )
-        .map_err(internal)?;
-    let k = &app.key;
-    let rows = st
-        .query_map(rusqlite::params![user, q.mailbox, q.before, q.limit.unwrap_or(50).clamp(1, 200)], |r| {
-            Ok(json!({
-                "id": r.get::<_, i64>(0)?, "mailbox_id": r.get::<_, i64>(1)?, "mailbox": r.get::<_, String>(2)?,
-                "from_name": k.open_str(&r.get::<_, Vec<u8>>(3)?), "from_addr": k.open_str(&r.get::<_, Vec<u8>>(4)?),
-                "subject": k.open_str(&r.get::<_, Vec<u8>>(5)?),
-                "date": r.get::<_, i64>(6)?, "preview": k.open_str(&r.get::<_, Vec<u8>>(7)?), "unread": r.get::<_, bool>(8)?,
-                "starred": r.get::<_, bool>(9)?,
-            }))
-        })
-        .map_err(internal)?;
-    Ok(Json(json!({ "messages": rows.filter_map(Result::ok).collect::<Vec<_>>() })))
-}
-
-/// Read, unread, star, unstar, archive or spam one message: done on the mail server, then here.
+/// Read, unread, star, unstar, archive, spam, not spam or trash one message, in whatever
+/// folder it is: done on the mail server, then here. A moved mail leaves its folder's list
+/// at once; the fetch brings it back in the folder it went to.
 async fn act(State(app): State<App>, h: HeaderMap, Path((id, action)): Path<(i64, String)>) -> Res {
     let user = user_of(&app, &h)?;
     let action = actions::Action::parse(&action).ok_or_else(|| fail(StatusCode::NOT_FOUND, "No such action"))?;
-    let (imap, uid, sealed) = {
+    let (imap, uid, sealed, folder, mailbox) = {
         let db = app.db.lock().unwrap();
         db.query_row(
-            "SELECT b.host, b.port, b.username, m.uid, b.pw_sealed FROM messages m JOIN mailboxes b ON b.id = m.mailbox_id WHERE m.id = ?1 AND b.user_id = ?2",
+            "SELECT b.host, b.port, b.username, m.uid, b.pw_sealed, m.folder, m.mailbox_id FROM messages m JOIN mailboxes b ON b.id = m.mailbox_id WHERE m.id = ?1 AND b.user_id = ?2",
             rusqlite::params![id, user],
-            |r| Ok((fetch::Imap { host: r.get(0)?, port: r.get::<_, i64>(1)? as u16, username: r.get(2)? }, r.get::<_, i64>(3)? as u32, r.get::<_, Vec<u8>>(4)?)),
+            |r| {
+                Ok((
+                    fetch::Imap { host: r.get(0)?, port: r.get::<_, i64>(1)? as u16, username: r.get(2)? },
+                    r.get::<_, i64>(3)? as u32,
+                    r.get::<_, Vec<u8>>(4)?,
+                    r.get::<_, String>(5)?,
+                    r.get::<_, i64>(6)?,
+                ))
+            },
         )
         .map_err(|_| fail(StatusCode::NOT_FOUND, "No such message"))?
     };
     let password = String::from_utf8_lossy(&app.key.open(&sealed).map_err(internal)?).to_string();
-    let r = tokio::task::spawn_blocking(move || actions::apply(&imap, &password, uid, action)).await.map_err(internal)?;
-    if let Err(e) = r {
-        println!("[act] message {id}: {e}");
-        return Err(fail(StatusCode::BAD_GATEWAY, e));
-    }
+    let r = tokio::task::spawn_blocking(move || actions::apply(&imap, &password, &folder, uid, action)).await.map_err(internal)?;
+    let done = match r {
+        Ok(done) => done,
+        Err(e) => {
+            println!("[act] message {id}: {e}");
+            return Err(fail(StatusCode::BAD_GATEWAY, e));
+        }
+    };
     let db = app.db.lock().unwrap();
     let _ = match action {
         actions::Action::Read => db.execute("UPDATE messages SET unread = 0 WHERE id = ?1", [id]),
         actions::Action::Unread => db.execute("UPDATE messages SET unread = 1 WHERE id = ?1", [id]),
         actions::Action::Star => db.execute("UPDATE messages SET starred = 1 WHERE id = ?1", [id]),
         actions::Action::Unstar => db.execute("UPDATE messages SET starred = 0 WHERE id = ?1", [id]),
-        a if a.leaves_inbox() => db.execute("DELETE FROM messages WHERE id = ?1", [id]),
+        _ if done => db.execute("DELETE FROM messages WHERE id = ?1", [id]),
         _ => Ok(0),
     };
+    drop(db);
+    // Back in the Inbox: fetched now rather than at the next check.
+    if done && action == actions::Action::NotSpam {
+        sync_soon(&app, mailbox);
+    }
     Ok(Json(json!({ "ok": true })))
 }
 
-/// One message, whole: who it went to, its text and its HTML.
+/// One message, whole: who it went to, its text and its HTML, its files, its invitation.
 async fn message(State(app): State<App>, h: HeaderMap, Path(id): Path<i64>) -> Res {
     let user = user_of(&app, &h)?;
-    let sealed: Vec<u8> = {
-        let db = app.db.lock().unwrap();
-        db.query_row(
-            "SELECT m.raw_sealed FROM messages m JOIN mailboxes b ON b.id = m.mailbox_id WHERE m.id = ?1 AND b.user_id = ?2",
-            rusqlite::params![id, user],
-            |r| r.get(0),
-        )
-        .map_err(|_| fail(StatusCode::NOT_FOUND, "No such message"))?
-    };
-    let raw = app.key.open(&sealed).map_err(internal)?;
+    let raw = mail::raw_of(&app, user, id)?;
     let msg = mail_parser::MessageParser::default().parse(&raw).ok_or_else(|| internal("unreadable message"))?;
     let list = |a: Option<&mail_parser::Address>| -> Vec<String> { a.map(|a| a.iter().filter_map(|x| x.address().map(str::to_string)).collect()).unwrap_or_default() };
     let from = msg.from().and_then(|a| a.first());
+    let files: Vec<Value> = mail::attachments(&msg).into_iter().map(|(i, name, mime, size)| json!({ "index": i, "name": name, "mime": mime, "size": size })).collect();
     Ok(Json(json!({
         "id": id,
         "from_name": from.and_then(|x| x.name()).unwrap_or(""),
@@ -464,6 +520,8 @@ async fn message(State(app): State<App>, h: HeaderMap, Path(id): Path<i64>) -> R
         "date": msg.date().map(|d| d.to_timestamp()),
         "text": msg.body_text(0).map(|t| t.to_string()),
         "html": msg.body_html(0).map(|t| inline_images(&msg, &t)),
+        "attachments": files,
+        "event": mail::invitation(&msg).map(|e| mail::event_json(&e)),
     })))
 }
 
@@ -490,6 +548,40 @@ fn inline_images(msg: &mail_parser::Message, html: &str) -> String {
     out
 }
 
+/// Every route of the API (server/API.md).
+fn router(app: App) -> Router {
+    Router::new()
+        .route("/api/health", get(|| async { Json(json!({ "ok": true })) }))
+        .route("/api/signup", post(signup))
+        .route("/api/login", post(login))
+        .route("/api/logout", post(logout))
+        .route("/api/mailboxes", get(mailboxes).post(add_mailbox))
+        .route("/api/mailboxes/:id/password", put(change_password))
+        .route("/api/credentials", get(credentials))
+        .route("/api/folders", get(mail::folders))
+        .route("/api/search", get(mail::search))
+        .route("/api/messages", get(mail::messages))
+        .route("/api/messages/:id", get(message))
+        .route("/api/messages/:id/raw", get(mail::raw))
+        .route("/api/messages/:id/attachments/:index", get(mail::attachment))
+        .route("/api/messages/:id/snooze", post(mail::snooze))
+        .route("/api/messages/:id/unsnooze", post(mail::unsnooze))
+        .route("/api/messages/:id/rsvp", post(mail::rsvp))
+        .route("/api/messages/:id/:action", post(act))
+        .route("/api/drafts", post(save_draft).layer(DefaultBodyLimit::max(BIG_BODY)))
+        .route("/api/drafts/:id", delete(mail::delete_draft))
+        .route("/api/blocked", get(mail::blocked_list).post(mail::block))
+        .route("/api/blocked/:addr", delete(mail::unblock))
+        .route("/api/people/:addr", get(mail::person))
+        .route("/api/devices", post(add_device))
+        .route("/api/send", post(send_mail).layer(DefaultBodyLimit::max(BIG_BODY)))
+        .route("/api/sync", get(sync_get).put(sync_put))
+        .route("/api/sync/now", post(sync_now))
+        .route("/api/devices/test", post(test_push))
+        .route("/api/devices/:token", delete(remove_device))
+        .with_state(app)
+}
+
 #[tokio::main]
 async fn main() {
     let dir = std::path::PathBuf::from(std::env::var("MAILCHAT_DATA").unwrap_or_else(|_| "data".into()));
@@ -512,27 +604,28 @@ async fn main() {
     let poller = app.clone();
     std::thread::spawn(move || fetch::poll_forever(poller, std::time::Duration::from_secs(60)));
 
-    let routes = Router::new()
-        .route("/api/health", get(|| async { Json(json!({ "ok": true })) }))
-        .route("/api/signup", post(signup))
-        .route("/api/login", post(login))
-        .route("/api/logout", post(logout))
-        .route("/api/mailboxes", get(mailboxes).post(add_mailbox))
-        .route("/api/mailboxes/:id/password", put(change_password))
-        .route("/api/credentials", get(credentials))
-        .route("/api/messages", get(messages))
-        .route("/api/messages/:id", get(message))
-        .route("/api/messages/:id/:action", post(act))
-        .route("/api/devices", post(add_device))
-        .route("/api/send", post(send_mail))
-        .route("/api/sync", get(sync_get).put(sync_put))
-        .route("/api/sync/now", post(sync_now))
-        .route("/api/devices/test", post(test_push))
-        .route("/api/devices/:token", delete(remove_device))
-        .with_state(app);
+    let routes = router(app);
 
     let addr = std::env::var("MAILCHAT_ADDR").unwrap_or_else(|_| "127.0.0.1:8787".into());
     let listener = tokio::net::TcpListener::bind(&addr).await.unwrap_or_else(|e| panic!("can't listen on {addr}: {e}"));
     println!("Lofimail server on http://{addr} (data in {})", dir.display());
     axum::serve(listener, routes).await.unwrap();
+}
+
+#[cfg(test)]
+mod tests {
+    /// The routes fit together (axum checks that when the router is built, not when compiling).
+    #[test]
+    fn routes_build() {
+        let dir = std::env::temp_dir().join(format!("mailchat-router-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let app = super::App {
+            db: std::sync::Arc::new(std::sync::Mutex::new(super::db::open(&dir).unwrap())),
+            key: std::sync::Arc::new(super::crypto::load_key(&dir).unwrap()),
+            invite: None,
+            push: None,
+        };
+        let _ = super::router(app);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

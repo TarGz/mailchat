@@ -39,7 +39,7 @@ struct WideHome: View {
             Button { menuOpen = true } label: {
                 HStack(spacing: 8) {
                     if let only = store.only { RoundedRectangle(cornerRadius: 4).fill(store.color(only)).frame(width: 12, height: 12) }
-                    Text(store.only.flatMap { id in store.mailboxes.first { $0.id == id }?.email } ?? "All Inboxes")
+                    Text(store.folder != "inbox" ? store.folder.capitalized : store.only.flatMap { id in store.mailboxes.first { $0.id == id }?.email } ?? "All Inboxes")
                         .font(.system(size: 28, weight: .bold)).lineLimit(1)
                     Image(systemName: "chevron.down").font(.system(size: 12, weight: .bold))
                         .frame(width: 28, height: 28).background(pal.card, in: Circle())
@@ -74,9 +74,10 @@ struct WideHome: View {
     private func tabs(_ narrow: Bool) -> some View {
         HStack(spacing: 4) {
             ForEach(Self.tabs, id: \.0) { t, label, icon in
-                let on = tab == t
-                let n = store.list(t).filter(\.unread).count
-                Button { withAnimation(.snappy) { tab = t; fold = false } } label: {
+                // In a folder no tab is chosen; a tab goes back to the Inbox.
+                let on = tab == t && store.folder == "inbox"
+                let n = store.inbox(t).filter(\.unread).count
+                Button { withAnimation(.snappy) { tab = t; fold = false; store.folder = "inbox" } } label: {
                     HStack(spacing: 7) {
                         Image(systemName: on && t == .starred ? "star.fill" : icon).font(.system(size: 15, weight: .medium))
                         if on || !narrow { Text(label).font(.system(size: 15, weight: .medium)) }
@@ -116,7 +117,7 @@ struct WideHome: View {
                 Divider()
                 Button {
                     let n = store.list(tab).filter(\.unread).count
-                    withAnimation { store.markAllRead(tab, token: session.token) }
+                    withAnimation { store.markAllRead(store.list(tab), token: session.token) }
                     store.toast = Toast(text: n == 0 ? "Everything is already read" : "\(n) marked as read")
                 } label: { Label("Mark All as Read", systemImage: "checkmark.circle") }
                 Button {
@@ -138,7 +139,10 @@ struct WideHome: View {
 
     private func list(_ narrow: Bool) -> some View {
         let all = store.list(tab)
-        let unread = all.filter(\.unread), read = unreadOnly ? [] : all.filter { !$0.unread }
+        // A folder (Sent, Archive…): all its mail in one card, newest first.
+        let inFolder = store.folder != "inbox"
+        let unread = inFolder ? all.filter { !unreadOnly || $0.unread } : all.filter(\.unread)
+        let read = inFolder || unreadOnly ? [] : all.filter { !$0.unread }
         let openRead = fold || unread.isEmpty
         return List {
             if store.mailboxes.isEmpty && !store.loading && store.error == nil {
@@ -149,6 +153,11 @@ struct WideHome: View {
                 }
                 .frame(maxWidth: .infinity)
                 .wideRow().listRowBackground(Color.clear)
+            } else if unread.isEmpty && read.isEmpty && inFolder {
+                EmptyState(icon: "tray", title: store.loading ? "Loading…" : (store.error != nil ? "Couldn't load your mail" : "Nothing in \(store.folder.capitalized)"),
+                           text: store.error ?? "")
+                    .frame(maxWidth: .infinity)
+                    .wideRow().listRowBackground(Color.clear)
             } else if unread.isEmpty && read.isEmpty {
                 EmptyState(icon: tab == .starred ? "star" : "checkmark",
                            title: store.loading ? "Loading…" : (store.error != nil ? "Couldn't load your mail" : (tab == .starred ? "No starred mail" : "All done")),
@@ -203,7 +212,7 @@ struct WideHome: View {
         WideRow(m: m, narrow: narrow)
             .wideRow()
             .listRowBackground(card(first: first, last: last))
-            .onTapGesture { router.open(m, in: all) }
+            .onTapGesture { router.open(m, in: all, store: store, token: session.token) }
             .modifier(MailSwipes(m: m))
     }
 }
@@ -219,9 +228,9 @@ struct WideRow: View {
         HStack(spacing: 0) {
             Circle().fill(m.unread ? pal.blue : .clear).frame(width: 7, height: 7)
                 .frame(width: 22)
-            AvatarView(name: m.who, email: m.fromAddr, size: 28)
+            AvatarView(name: m.listName, email: m.listAddr, size: 28)
                 .padding(.trailing, 12)
-            Text(m.who)
+            Text(m.listName)
                 .font(.system(size: 14.5, weight: m.unread ? .semibold : .regular))
                 .foregroundStyle(m.unread ? pal.ink : pal.muted)
                 .lineLimit(1)
@@ -268,28 +277,54 @@ extension View {
     }
 }
 
-/// The mailbox menu on iPad, as on the Mac: All Inboxes and Starred, each mailbox with a dot
-/// when it has unread mail, then Add Account and the gear for Settings.
+/// The mailbox menu (a sheet under the title on iPhone, a popover on iPad), as in the mockup:
+/// All Inboxes, Sent, Starred, Drafts, a row of Trash, Archive, Spam and Snoozed, the mailboxes
+/// with a dot when they have unread mail, then Add Account and the gear for Settings.
+/// The folders set `store.folder`; the home then loads that folder's mail.
 struct WideMailboxMenu: View {
     @Environment(Store.self) private var store
     @Environment(Router.self) private var router
     @Environment(\.pal) private var pal
     @Binding var tab: Tab
+    /// In a sheet on iPhone: as wide as the screen.
+    var sheet = false
     let close: () -> Void
+
+    private static let folders: [(String, String, String)] = [("trash", "Trash", "trash"), ("archive", "Archive", "archivebox"), ("spam", "Spam", "xmark.bin"), ("snoozed", "Snoozed", "clock")]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             let n = store.unreadCount(nil)
-            row("tray.2", "All Inboxes", on: store.only == nil && tab != .starred, detail: n > 0 ? "\(n) new" : nil) { store.only = nil; if tab == .starred { tab = .today } }
-            row("star", "Starred", on: tab == .starred) { tab = .starred }
-            Divider().padding(.vertical, 6)
-            ForEach(store.mailboxes) { b in
-                row("envelope", b.email, on: store.only == b.id, dot: store.unreadCount(b.id) > 0) { store.only = b.id; if tab == .starred { tab = .today } }
+            row("tray", "All Inboxes", on: store.only == nil && store.folder == "inbox" && tab != .starred, detail: n > 0 ? "\(n) new" : nil) { pick("inbox", nil) }
+            row("paperplane", "Sent", on: store.folder == "sent") { pick("sent", nil) }
+            row("star", "Starred", on: tab == .starred && store.folder == "inbox") { store.folder = "inbox"; tab = .starred }
+            let drafts = store.draftCount
+            row("square.and.pencil", "Drafts", on: store.folder == "drafts", detail: drafts > 0 ? "\(drafts)" : nil) { pick("drafts", nil) }
+            HStack(spacing: 0) {
+                ForEach(Self.folders, id: \.0) { key, label, icon in
+                    Button { pick(key, nil); close() } label: {
+                        Image(systemName: icon).font(.system(size: 19)).foregroundStyle(store.folder == key ? pal.ink : pal.sub)
+                            .frame(width: 44, height: 44)
+                            .background(store.folder == key ? pal.soft : .clear, in: Circle())
+                            .frame(maxWidth: .infinity, minHeight: 46)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(label)
+                }
             }
-            Divider().padding(.vertical, 6)
-            HStack {
+            line
+            ForEach(store.mailboxes) { b in
+                row("envelope", b.email, on: store.only == b.id && store.folder == "inbox", dot: store.unreadCount(b.id) > 0) { pick("inbox", b.id) }
+            }
+            line
+            HStack(spacing: 14) {
                 Button { close(); router.path.append(Route.addMailbox) } label: {
-                    Label("Add Account", systemImage: "plus").font(.system(size: 15.5)).foregroundStyle(pal.muted)
+                    HStack(spacing: 14) {
+                        Image(systemName: "plus").font(.system(size: 15, weight: .medium)).frame(width: 17)
+                        Text("Add Account").font(.system(size: 16.5))
+                    }
+                    .foregroundStyle(pal.muted)
                 }
                 Spacer()
                 Button { close(); router.path.append(Route.settings) } label: {
@@ -298,26 +333,38 @@ struct WideMailboxMenu: View {
                 .accessibilityLabel("Settings")
             }
             .buttonStyle(.plain)
-            .padding(.leading, 14).padding(.trailing, 4)
+            .padding(.leading, 20).padding(.trailing, 10).frame(height: 46)
         }
-        .padding(8)
-        .frame(width: 340)
+        .padding(.horizontal, 12).padding(.top, sheet ? 27 : 8).padding(.bottom, 8)
+        .frame(width: sheet ? nil : 360)
+        .frame(maxHeight: sheet ? .infinity : nil, alignment: .top)
         .background(pal.card)
         .presentationCompactAdaptation(.popover)
+    }
+
+    private var line: some View {
+        Rectangle().fill(pal.faint).frame(height: 1).padding(.vertical, 4)
+    }
+
+    /// A folder or a mailbox: back to the mail tabs, Starred left.
+    private func pick(_ folder: String, _ mailbox: Int64?) {
+        store.folder = folder
+        store.only = mailbox
+        if tab == .starred { tab = .today }
     }
 
     private func row(_ icon: String, _ title: String, on: Bool, detail: String? = nil, dot: Bool = false, _ pick: @escaping () -> Void) -> some View {
         Button { pick(); close() } label: {
             HStack(spacing: 12) {
                 Image(systemName: icon).font(.system(size: 15)).foregroundStyle(pal.ink)
-                    .frame(width: 34, height: 34).background(on ? pal.card : pal.soft, in: Circle())
-                Text(title).font(.system(size: 16, weight: on ? .semibold : .regular)).foregroundStyle(on ? pal.ink : pal.muted).lineLimit(1)
+                    .frame(width: 36, height: 36).background(on ? pal.card : pal.soft, in: Circle())
+                Text(title).font(.system(size: 16.5, weight: on ? .semibold : .regular)).foregroundStyle(on ? pal.ink : pal.sub).lineLimit(1)
                 if dot { Circle().fill(pal.rust).frame(width: 6, height: 6) }
                 Spacer()
-                if let detail { Text(detail).font(.system(size: 15, weight: .medium)).foregroundStyle(pal.rust) }
+                if let detail { Text(detail).font(.system(size: 16.5, weight: .medium)).foregroundStyle(pal.rust) }
             }
-            .padding(.leading, 8).padding(.trailing, 14).frame(height: 48)
-            .background(on ? pal.soft : .clear, in: RoundedRectangle(cornerRadius: 16))
+            .padding(.leading, 10).padding(.trailing, 14).frame(height: 52)
+            .background(on ? pal.soft : .clear, in: RoundedRectangle(cornerRadius: 18))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

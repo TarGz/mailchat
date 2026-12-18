@@ -1143,7 +1143,32 @@ fn drop_placeholders(s: &str) -> String {
 
 // ---------------------------------------------------------------- writing Markdown
 
+/// The clutter at the bottom of many mails, which says nothing to the reader: lines of dashes or
+/// underscores, the help and device lines of a Teams invitation, and the legal disclaimer with
+/// everything after it.
+fn drop_noise(blocks: &mut Vec<Block>) {
+    let text = |b: &Block| b.runs.iter().map(|r| r.text.as_str()).collect::<String>();
+    let low = |b: &Block| text(b).trim().to_lowercase();
+    if let Some(i) = blocks.iter().position(|b| {
+        let t = low(b);
+        ["disclaimer", "avertissement :", "this e-mail and any attachments", "this email and any attachments", "ce message et toutes les pièces jointes", "ce message et les pièces jointes"]
+            .iter()
+            .any(|w| t.starts_with(w))
+    }) {
+        blocks.truncate(i);
+    }
+    blocks.retain(|b| {
+        let t = low(b);
+        let rule = t.chars().count() >= 5 && t.chars().all(|c| matches!(c, '-' | '_' | '=' | '—' | '─' | ' '));
+        let teams = ["need help?", "join on a video conferencing device", "tenant key:", "video id:", "more info", "for organizers:", "pour les organisateurs :", "besoin d’aide ?", "besoin d'aide ?"]
+            .iter()
+            .any(|w| t.starts_with(w));
+        !rule && !teams
+    });
+}
+
 fn write(mut blocks: Vec<Block>) -> String {
+    drop_noise(&mut blocks);
     join_rows(&mut blocks);
     calm_headings(&mut blocks);
     let mut out = String::new();
@@ -1699,6 +1724,19 @@ fn selecting(ui: &Ui) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn teams_footer_and_disclaimer_go() {
+        let html = "<p>Microsoft Teams meeting</p><p>Join: <a href=\"https://teams.microsoft.com/x\">link</a></p>\
+            <p>________________________________</p><p>Need help? | System reference</p>\
+            <p>Join on a video conferencing device</p><p>Tenant key: lobby@x.net</p>\
+            <p>-----------------------------------</p><p>Disclaimer The information in this email</p><p>more legal</p>";
+        let md = markdown_from_html(html);
+        assert!(md.contains("Microsoft Teams meeting") && md.contains("Join"), "{md}");
+        for gone in ["____", "Need help", "video conferencing", "Tenant key", "-----", "Disclaimer", "more legal"] {
+            assert!(!md.contains(gone), "{gone} still in {md}");
+        }
+    }
 
     const NOTICE: &str = r##"<!DOCTYPE html><html><head><title>Notice</title><style>.hide-me{display:none} @media print{.p{display:none}}</style></head><body>
 <div style="display:none;font-size:1px;max-height:0">Two suggestions are waiting&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;</div>

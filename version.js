@@ -1,8 +1,23 @@
 // Lofimail version. Must match `version` in app/Cargo.toml, which the binary reads.
 // Every commit bumps both together and adds an entry at the top of CHANGELOG.
-const VERSION = "0.34.0";
+const VERSION = "0.35.0";
 
 const CHANGELOG = [
+  {
+    version: "0.35.0",
+    date: "2026-12-18",
+    changes: [
+      "iPhone: every screen redrawn to the FigCraft mockup: home, mailbox menu, home and reader \"…\" menus, reader, conversation, compose, search, settings",
+      "iPhone: round sender avatars with two initials, no mailbox badge; blue unread dot; white tab bar opening on Today",
+      "iPhone: folders Sent, Drafts, Archive, Trash, Spam and Snoozed in the mailbox menu",
+      "iPhone: Snooze, Not Spam, Block Sender and Blocked Senders, Show Original, Open in Browser, Add to Todo (Reminders)",
+      "iPhone: invitations with Accept / Maybe / Decline, attachments to open, sender page, search across every folder with commands first",
+      "iPhone: compose with Cc / Bcc, attachments, bold and links; Cancel saves a draft; a draft reopens in compose",
+      "Server: fetches Sent, Drafts, Archive, Trash and Junk besides the Inbox; search, folders, snooze, blocked senders, people, attachments, raw source, RSVP, drafts, send with cc/bcc/html/attachments",
+      "Server: messages table rebuilt with a folder column, every mail and id kept",
+      "Mac: lines of dashes, Teams help lines and legal disclaimers are dropped from the bottom of mails",
+    ],
+  },
   {
     version: "0.34.0",
     date: "2026-12-18",

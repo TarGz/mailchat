@@ -35,10 +35,104 @@ struct Page<C: View>: View {
     }
 }
 
+/// Settings, as in the mockup: Back and a big title on the left, the account, one card of rows
+/// with bare icons, Blocked Senders, then Sign Out.
 struct SettingsView: View {
     @Environment(Session.self) private var session
     @Environment(Store.self) private var store
     @Environment(Appearance.self) private var look
+    @Environment(\.pal) private var pal
+    @Environment(\.dismiss) private var dismiss
+    @AppStorage("notify") private var notify = true
+    @State private var signingOut = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 12) {
+                RoundButton(icon: "chevron.left") { dismiss() }
+                Text("Settings").font(.system(size: 28, weight: .bold)).foregroundStyle(pal.ink)
+                Spacer()
+            }
+            .frame(height: 44)
+            .padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 14)
+            ScrollView {
+                VStack(spacing: 14) {
+                    NavigationLink(value: Route.account) {
+                        HStack(spacing: 12) {
+                            AvatarView(name: displayName.isEmpty ? (session.email ?? "?") : displayName, size: 44, fill: pal.pill)
+                            VStack(alignment: .leading, spacing: 0) {
+                                Text(displayName).font(.system(size: 15.5, weight: .semibold)).foregroundStyle(pal.ink)
+                                Text("Lofimail account").font(.system(size: 13)).foregroundStyle(pal.muted)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold)).foregroundStyle(pal.muted).frame(width: 16)
+                        }
+                        .padding(.horizontal, 16).frame(height: 72)
+                        .background(pal.card, in: RoundedRectangle(cornerRadius: 22)).cardShadow(pal)
+                    }
+                    .buttonStyle(.plain)
+
+                    Card {
+                        NavigationLink(value: Route.mailboxes) { PlainRow(icon: "tray", title: "Mailboxes", value: "\(store.mailboxes.count)") }
+                        RowLine()
+                        NavigationLink(value: Route.signatures) { PlainRow(icon: "square.and.pencil", title: "Signatures") }
+                        RowLine()
+                        NavigationLink(value: Route.appearance) { PlainRow(icon: "star", title: "Appearance", value: look.label) }
+                        RowLine()
+                        NavigationLink(value: Route.sync) { PlainRow(icon: "arrow.triangle.2.circlepath", title: "Sync") }
+                        RowLine()
+                        NavigationLink(value: Route.notifications) { PlainRow(icon: "envelope", title: "Notifications", value: notify && !Push.denied ? "On" : "Off") }
+                        RowLine()
+                        Button {
+                            store.toast = Toast(text: "Reclassified all mail · \(store.reclassify()) changed")
+                        } label: { PlainRow(icon: "tag", title: "Reclassify All Mail") }
+                    }
+                    .buttonStyle(.plain)
+
+                    Card {
+                        NavigationLink(value: Route.blocked) { PlainRow(icon: "nosign", title: "Blocked Senders", value: "\(store.blocked.count)") }
+                            .buttonStyle(.plain)
+                    }
+
+                    Card {
+                        Button { signingOut = true } label: {
+                            Text("Sign Out").font(.system(size: 16)).foregroundStyle(pal.red)
+                                .padding(.horizontal, 16).frame(maxWidth: .infinity, minHeight: 46, alignment: .leading).contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    Text(appVersion).font(.system(size: 13)).foregroundStyle(pal.muted)
+                        .frame(maxWidth: .infinity).padding(.top, 8)
+                }
+                .padding(.horizontal, 16).padding(.bottom, 40)
+            }
+        }
+        .background(pal.paper.ignoresSafeArea())
+        .toolbar(.hidden, for: .navigationBar)
+        .confirmationDialog("Sign out of Lofimail? Your mail leaves this iPhone. It stays on the server and your Mac.", isPresented: $signingOut, titleVisibility: .visible) {
+            Button("Sign Out", role: .destructive) { Task { await session.signOut() } }
+        }
+    }
+
+    /// "Lofimail 0.1.0 (15)": the version, then the build number TestFlight shows.
+    private var appVersion: String {
+        let info = Bundle.main.infoDictionary
+        let v = info?["CFBundleShortVersionString"] as? String ?? "?"
+        let b = info?["CFBundleVersion"] as? String ?? "?"
+        return "Lofimail \(v) (\(b))"
+    }
+
+    private var displayName: String {
+        let local = (session.email ?? "").split(separator: "@").first.map(String.init) ?? ""
+        return local.split(whereSeparator: { $0 == "." || $0 == "_" }).map { $0.prefix(1).uppercased() + $0.dropFirst() }.joined(separator: " ")
+    }
+}
+
+/// Settings → Notifications: new mail notifications on this iPhone, which kinds, and a test.
+struct NotificationsPage: View {
+    @Environment(Session.self) private var session
+    @Environment(Store.self) private var store
     @Environment(\.pal) private var pal
     @AppStorage("notify") private var notify = true
     @AppStorage("notify.people") private var notifyPeople = true
@@ -47,42 +141,9 @@ struct SettingsView: View {
     @State private var testing = false
 
     var body: some View {
-        Page(title: "Settings") {
+        Page(title: "Notifications") {
             ScrollView {
                 VStack(spacing: 0) {
-                    NavigationLink(value: Route.account) {
-                        HStack(spacing: 14) {
-                            AvatarView(name: session.email ?? "?", size: 52)
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(displayName).font(.system(size: 18, weight: .semibold)).foregroundStyle(pal.ink)
-                                Text("Lofimail account · \(session.email ?? "")").font(.system(size: 13.5)).foregroundStyle(pal.muted).lineLimit(1)
-                            }
-                            Spacer()
-                            Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold)).foregroundStyle(pal.muted.opacity(0.6))
-                        }
-                        .padding(.horizontal, 18).padding(.vertical, 16)
-                        .background(pal.card, in: RoundedRectangle(cornerRadius: 26))
-                        .padding(.horizontal, 12).padding(.top, 10)
-                    }
-                    .buttonStyle(.plain)
-
-                    SectionHead(text: "Mail")
-                    Group2 {
-                        NavigationLink(value: Route.mailboxes) {
-                            Cell(icon: "tray.2", tint: pal.ink, bg: pal.soft, title: "Mailboxes", detail: "The addresses you read here", value: "\(store.mailboxes.count)")
-                        }
-                        Hairline()
-                        NavigationLink(value: Route.signatures) {
-                            Cell(icon: "signature", tint: Color(hex: 0x13838F), bg: Color(hex: 0x13838F).opacity(0.13), title: "Signatures")
-                        }
-                        Hairline()
-                        NavigationLink(value: Route.sync) {
-                            Cell(icon: "arrow.triangle.2.circlepath", tint: pal.green, bg: pal.greenBg, title: "Sync", detail: "How often, and which mail is kept")
-                        }
-                    }
-                    .buttonStyle(.plain)
-
-                    SectionHead(text: "This iPhone")
                     Group2 {
                         HStack(spacing: 14) {
                             Image(systemName: "bell").font(.system(size: 17, weight: .medium)).foregroundStyle(pal.rust)
@@ -126,26 +187,12 @@ struct SettingsView: View {
                             }
                             .buttonStyle(.plain)
                         }
-                        Hairline()
-                        NavigationLink(value: Route.appearance) {
-                            Cell(icon: "sun.max", tint: Color(hex: 0x9A7212), bg: Color(hex: 0x9A7212).opacity(0.14), title: "Appearance", value: look.label)
-                        }
-                        .buttonStyle(.plain)
                     }
-                    Text(appVersion).font(.system(size: 13)).foregroundStyle(pal.muted)
-                        .frame(maxWidth: .infinity).padding(.top, 22)
+                    .padding(.top, 10)
                 }
                 .padding(.bottom, 40)
             }
         }
-    }
-
-    /// "Lofimail 0.1.0 (15)": the version, then the build number TestFlight shows.
-    private var appVersion: String {
-        let info = Bundle.main.infoDictionary
-        let v = info?["CFBundleShortVersionString"] as? String ?? "?"
-        let b = info?["CFBundleVersion"] as? String ?? "?"
-        return "Lofimail \(v) (\(b))"
     }
 
     private var kindsLabel: String {
@@ -163,10 +210,38 @@ struct SettingsView: View {
         }
         .padding(.leading, 70).padding(.trailing, 18).padding(.vertical, 8)
     }
+}
 
-    private var displayName: String {
-        let local = (session.email ?? "").split(separator: "@").first.map(String.init) ?? ""
-        return local.split(whereSeparator: { $0 == "." || $0 == "_" }).map { $0.prefix(1).uppercased() + $0.dropFirst() }.joined(separator: " ")
+/// Settings → Blocked Senders: the addresses whose mail is hidden, each with Unblock.
+/// The server keeps them, for every device.
+struct BlockedPage: View {
+    @Environment(Session.self) private var session
+    @Environment(Store.self) private var store
+    @Environment(\.pal) private var pal
+
+    var body: some View {
+        Page(title: "Blocked Senders") {
+            ScrollView {
+                if store.blocked.isEmpty {
+                    EmptyState(icon: "nosign", title: "Nobody is blocked", text: "Block Sender, in a mail's “…”, hides everything from them.")
+                } else {
+                    Card {
+                        ForEach(Array(store.blocked.enumerated()), id: \.element) { i, addr in
+                            if i > 0 { RowLine() }
+                            HStack(spacing: 12) {
+                                Image(systemName: "nosign").font(.system(size: 17)).foregroundStyle(pal.ink).frame(width: 20)
+                                Text(addr).font(.system(size: 16)).foregroundStyle(pal.ink).lineLimit(1)
+                                Spacer(minLength: 8)
+                                Button("Unblock") { store.unblock(addr, token: session.token) }
+                                    .font(.system(size: 15, weight: .semibold)).foregroundStyle(pal.rust)
+                            }
+                            .padding(.horizontal, 16).frame(height: 46)
+                        }
+                    }
+                    .padding(.horizontal, 16).padding(.top, 10)
+                }
+            }
+        }
     }
 }
 

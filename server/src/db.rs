@@ -68,9 +68,138 @@ pub fn open(dir: &Path) -> Result<Connection, String> {
          );",
     )
     .map_err(|e| e.to_string())?;
+    add_folders(&c)?;
+    c.execute_batch(
+        "CREATE INDEX IF NOT EXISTS messages_by_folder ON messages (mailbox_id, folder, date DESC);
+         -- Where each mailbox keeps its Sent, Drafts, Archive, Trash and Spam, as last seen.
+         CREATE TABLE IF NOT EXISTS folders (
+             mailbox_id INTEGER NOT NULL REFERENCES mailboxes(id) ON DELETE CASCADE,
+             folder TEXT NOT NULL,
+             name TEXT NOT NULL,
+             PRIMARY KEY (mailbox_id, folder)
+         );
+         -- Snoozed mail: out of the Inbox list until then. Only here, not on the mail server.
+         CREATE TABLE IF NOT EXISTS snoozes (
+             message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+             until INTEGER NOT NULL
+         );
+         -- Senders whose mail the account does not want in its Inbox nor notified.
+         CREATE TABLE IF NOT EXISTS blocked (
+             user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+             addr TEXT NOT NULL,
+             PRIMARY KEY (user_id, addr)
+         );",
+    )
+    .map_err(|e| e.to_string())?;
     Ok(c)
+}
+
+/// Mail of every folder, not only the Inbox: `messages` gains `folder` (inbox, sent, drafts,
+/// archive, trash, spam) and `to_addr`, and a UID is unique per folder, not per mailbox.
+/// SQLite can't change a UNIQUE constraint, so the table is rebuilt, in one transaction,
+/// keeping every row and its id (all of them Inbox mail). Done once: a table that already
+/// has `folder` is left alone.
+fn add_folders(c: &Connection) -> Result<(), String> {
+    let sql: String = c
+        .query_row("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'messages'", [], |r| r.get(0))
+        .map_err(|e| e.to_string())?;
+    if sql.contains("folder") {
+        return Ok(());
+    }
+    // Foreign keys can only be switched off outside a transaction.
+    c.execute_batch("PRAGMA foreign_keys = OFF;").map_err(|e| e.to_string())?;
+    let r = c.execute_batch(
+        "BEGIN IMMEDIATE;
+         DROP TABLE IF EXISTS messages_new;
+         CREATE TABLE messages_new (
+             id INTEGER PRIMARY KEY,
+             mailbox_id INTEGER NOT NULL REFERENCES mailboxes(id) ON DELETE CASCADE,
+             folder TEXT NOT NULL DEFAULT 'inbox',
+             uid INTEGER NOT NULL,
+             from_name BLOB NOT NULL,
+             from_addr BLOB NOT NULL,
+             to_addr BLOB NOT NULL DEFAULT X'',
+             subject BLOB NOT NULL,
+             date INTEGER NOT NULL,
+             preview BLOB NOT NULL,
+             unread INTEGER NOT NULL,
+             raw_sealed BLOB NOT NULL,
+             starred INTEGER NOT NULL DEFAULT 0,
+             UNIQUE (mailbox_id, folder, uid)
+         );
+         INSERT INTO messages_new (id, mailbox_id, folder, uid, from_name, from_addr, subject, date, preview, unread, raw_sealed, starred)
+             SELECT id, mailbox_id, 'inbox', uid, from_name, from_addr, subject, date, preview, unread, raw_sealed, starred FROM messages;
+         DROP TABLE messages;
+         ALTER TABLE messages_new RENAME TO messages;
+         CREATE INDEX IF NOT EXISTS messages_by_date ON messages (mailbox_id, date DESC);
+         COMMIT;",
+    );
+    if r.is_err() {
+        let _ = c.execute_batch("ROLLBACK;");
+    }
+    c.execute_batch("PRAGMA foreign_keys = ON;").map_err(|e| e.to_string())?;
+    r.map_err(|e| format!("adding folders to messages: {e}"))
 }
 
 pub fn now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    /// A database as the server made it before folders, with mail in it, comes through the
+    /// rebuild with every row and id, all in the Inbox; doing it twice changes nothing.
+    #[test]
+    fn folders_migration_keeps_mail() {
+        let dir = std::env::temp_dir().join(format!("mailchat-db-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        {
+            let c = rusqlite::Connection::open(dir.join("mailchat.db")).unwrap();
+            c.execute_batch(
+                "CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT NOT NULL UNIQUE, pw_hash TEXT NOT NULL, created INTEGER NOT NULL);
+                 CREATE TABLE mailboxes (id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                     email TEXT NOT NULL, host TEXT NOT NULL, port INTEGER NOT NULL, username TEXT NOT NULL, pw_sealed BLOB NOT NULL,
+                     status TEXT NOT NULL DEFAULT 'ok', last_error TEXT, last_sync INTEGER, UNIQUE (user_id, email));
+                 CREATE TABLE messages (id INTEGER PRIMARY KEY, mailbox_id INTEGER NOT NULL REFERENCES mailboxes(id) ON DELETE CASCADE,
+                     uid INTEGER NOT NULL, from_name BLOB NOT NULL, from_addr BLOB NOT NULL, subject BLOB NOT NULL, date INTEGER NOT NULL,
+                     preview BLOB NOT NULL, unread INTEGER NOT NULL, raw_sealed BLOB NOT NULL, UNIQUE (mailbox_id, uid));
+                 ALTER TABLE messages ADD COLUMN starred INTEGER NOT NULL DEFAULT 0;
+                 INSERT INTO users VALUES (1, 'a@b.c', 'h', 0);
+                 INSERT INTO mailboxes (id, user_id, email, host, port, username, pw_sealed) VALUES (1, 1, 'a@b.c', 'h', 993, 'a', X'00');
+                 INSERT INTO messages VALUES (7, 1, 100, X'01', X'02', X'03', 1000, X'04', 1, X'05', 1);
+                 INSERT INTO messages VALUES (9, 1, 101, X'01', X'02', X'03', 2000, X'04', 0, X'05', 0);",
+            )
+            .unwrap();
+        }
+        for _ in 0..2 {
+            let c = super::open(&dir).unwrap();
+            let rows: Vec<(i64, i64, String, bool, Vec<u8>)> = c
+                .prepare("SELECT id, uid, folder, starred, to_addr FROM messages ORDER BY id")
+                .unwrap()
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect();
+            assert_eq!(rows, vec![(7, 100, "inbox".into(), true, vec![]), (9, 101, "inbox".into(), false, vec![])]);
+        }
+        let c = super::open(&dir).unwrap();
+        // The same UID in another folder is another message.
+        c.execute(
+            "INSERT INTO messages (mailbox_id, folder, uid, from_name, from_addr, subject, date, preview, unread, raw_sealed) VALUES (1, 'sent', 100, X'', X'', X'', 0, X'', 0, X'')",
+            [],
+        )
+        .unwrap();
+        assert!(c
+            .execute(
+                "INSERT INTO messages (mailbox_id, folder, uid, from_name, from_addr, subject, date, preview, unread, raw_sealed) VALUES (1, 'inbox', 100, X'', X'', X'', 0, X'', 0, X'')",
+                [],
+            )
+            .is_err());
+        // Deleting a message takes its snooze with it.
+        c.execute("INSERT INTO snoozes VALUES (7, 99)", []).unwrap();
+        c.execute("DELETE FROM messages WHERE id = 7", []).unwrap();
+        assert_eq!(c.query_row("SELECT COUNT(*) FROM snoozes", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

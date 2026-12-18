@@ -85,7 +85,7 @@ struct Root: View {
                 return
             }
             router.path = NavigationPath()
-            router.open(m, in: [m])
+            router.open(m, in: [m], store: store, token: t)
         }
     }
 }

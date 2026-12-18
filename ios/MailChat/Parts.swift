@@ -1,53 +1,54 @@
 import SwiftUI
 
-/// A round badge with the sender's initial, coloured from the name, and the mailbox's letter.
+/// A sender's circle, as in the mockup: a solid colour picked from the name with two white
+/// initials. Their photo, or their site's logo, replaces it when found, round too.
 struct AvatarView: View {
     @Environment(\.pal) private var pal
     let name: String
-    /// The sender's address: their photo or their site's logo replaces the letter when found.
+    /// The sender's address: their photo or their site's logo replaces the initials when found.
     var email: String?
-    var badge: (letter: String, color: Color)?
-    var size: CGFloat = 46
+    var size: CGFloat = 40
+    /// Another colour than the name's (dark for your own account, grey for spam).
+    var fill: Color?
     @State private var pic: Avatars.Pic?
 
     var body: some View {
-        let hue = Double((name.lowercased().stableHash % 360 + 360) % 360) / 360
+        let colors = pal.avatars
         Circle()
-            .fill(Color(hue: hue, saturation: pal.dark ? 0.35 : 0.13, brightness: pal.dark ? 0.32 : 0.97))
+            .fill(fill ?? colors[(name.lowercased().stableHash % colors.count + colors.count) % colors.count])
             .frame(width: size, height: size)
             .overlay(
-                Text(String(name.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters)).prefix(1)).uppercased())
-                    .font(.system(size: size * 0.4, weight: .semibold))
-                    .foregroundStyle(Color(hue: hue, saturation: 0.5, brightness: pal.dark ? 0.9 : 0.38))
+                Text(Self.initials(name))
+                    .font(.system(size: size * 0.38, weight: .semibold))
+                    .foregroundStyle(fill == pal.pill ? pal.pillInk : .white)
             )
             .overlay {
                 if let pic {
                     if pic.logo {
-                        // A logo: a rounded tile on the card colour, as on the Mac.
-                        Image(uiImage: pic.image).resizable().scaledToFit().padding(size * 0.14)
+                        // A logo: round like every sender picture, on the card colour.
+                        Image(uiImage: pic.image).resizable().scaledToFit().padding(size * 0.18)
                             .frame(width: size, height: size)
-                            .background(pal.card, in: RoundedRectangle(cornerRadius: size * 0.28))
-                            .overlay(RoundedRectangle(cornerRadius: size * 0.28).stroke(pal.faint, lineWidth: 1))
+                            .background(pal.card, in: Circle())
+                            .clipShape(Circle())
+                            .overlay(Circle().stroke(pal.faint, lineWidth: 1))
                     } else {
                         Image(uiImage: pic.image).resizable().scaledToFill().frame(width: size, height: size).clipShape(Circle())
                     }
                 }
             }
             .task(id: email) {
-                guard let email else { return }
+                guard let email, fill == nil else { return }
                 pic = await Avatars.shared.pic(for: email)
             }
-            .overlay(alignment: .bottomTrailing) {
-                if let badge {
-                    Text(badge.letter)
-                        .font(.system(size: 9, weight: .heavy))
-                        .foregroundStyle(badge.color)
-                        .frame(width: 18, height: 18)
-                        .background(pal.card, in: RoundedRectangle(cornerRadius: 6))
-                        .shadow(color: .black.opacity(0.18), radius: 1.5, y: 1)
-                        .offset(x: 3, y: 3)
-                }
-            }
+    }
+
+    /// "Sophie Martin" → SM, "Amazon" → A, "julien.terraz@…" → JT.
+    static func initials(_ name: String) -> String {
+        var s = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if s.contains("@") && !s.contains(" ") { s = String(s.split(separator: "@").first ?? "") }
+        let words = s.contains(" ") ? s.split(separator: " ") : s.split { $0 == "." || $0 == "_" || $0 == "-" }
+        let letters = words.compactMap { $0.first { $0.isLetter || $0.isNumber } }.prefix(2)
+        return letters.isEmpty ? "?" : String(letters).uppercased()
     }
 }
 
@@ -156,42 +157,43 @@ func highlighted(_ s: String, _ q: String, mark: Color) -> AttributedString {
     return a
 }
 
-/// One line of a list: avatar, sender, time, subject (and, in search, the preview).
+/// One line of a list, as in the mockup: unread dot, avatar, sender and time, subject, the start
+/// of the text. Read mail: the sender in grey, the subject regular.
 struct MailRow: View {
     @Environment(\.pal) private var pal
-    @Environment(Store.self) private var store
     let m: Mail
     var query = ""
 
     var body: some View {
         let mark = pal.dark ? Color(hex: 0x6B5418) : Color(hex: 0xFCE3A6)
+        // Outside the Inbox (search finds every folder) the preview says where the mail is.
+        let preview = m.folder == "inbox" ? m.preview : m.folder.capitalized + " · " + m.preview
         HStack(alignment: .top, spacing: 12) {
-            AvatarView(name: m.who, email: m.fromAddr, badge: (store.letter(m.mailboxId), store.color(m.mailboxId)))
+            AvatarView(name: m.listName, email: m.listAddr, size: 40, fill: m.folder == "spam" ? pal.muted : nil)
+                .padding(.top, 4)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    (Text(highlighted(m.who, query, mark: mark))
-                        + Text(m.count > 1 ? " · \(m.count)" : "").font(.system(size: 14)).foregroundStyle(pal.muted))
-                        .font(.system(size: 16.5, weight: m.unread ? .semibold : .regular))
-                        .foregroundStyle(pal.ink)
+                    (Text(highlighted(m.listName, query, mark: mark))
+                        + Text(m.count > 1 ? " · \(m.count)" : "").font(.system(size: 13)).foregroundStyle(pal.muted))
+                        .font(.system(size: 15.5, weight: m.unread ? .semibold : .regular))
+                        .foregroundStyle(m.unread ? pal.ink : pal.muted)
                         .lineLimit(1)
                     Spacer(minLength: 6)
                     if m.starred { Image(systemName: "star.fill").font(.system(size: 11)).foregroundStyle(pal.amber) }
                     Text(m.date.shortLabel).font(.system(size: 13)).monospacedDigit().foregroundStyle(pal.muted)
                 }
                 Text(highlighted(m.subject.isEmpty ? "(no subject)" : m.subject, query, mark: mark))
-                    .font(.system(size: 15.5, weight: m.unread ? .medium : .regular))
-                    .foregroundStyle(m.unread ? pal.ink : pal.muted)
+                    .font(.system(size: 15, weight: m.unread ? .medium : .regular))
+                    .foregroundStyle(pal.ink)
                     .lineLimit(1)
-                if !query.isEmpty {
-                    Text(highlighted(m.preview, query, mark: mark)).font(.system(size: 14)).foregroundStyle(pal.muted).lineLimit(1)
-                }
+                Text(highlighted(preview, query, mark: mark)).font(.system(size: 14)).foregroundStyle(pal.muted).lineLimit(1)
             }
         }
-        .padding(.vertical, 11)
-        .padding(.leading, 26)
-        .padding(.trailing, 20)
+        .padding(.vertical, 12)
+        .padding(.leading, 30)
+        .padding(.trailing, 16)
         .overlay(alignment: .topLeading) {
-            if m.unread { Circle().fill(pal.rust).frame(width: 8, height: 8).padding(.leading, 10).padding(.top, 30) }
+            if m.unread { Circle().fill(pal.blue).frame(width: 8, height: 8).padding(.leading, 10).padding(.top, 32) }
         }
         .contentShape(Rectangle())
     }

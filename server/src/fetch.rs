@@ -1,5 +1,6 @@
-// Fetching mail: each mailbox's Inbox, over IMAP, every few minutes and right after its
-// password changes. Same calls as the Mac app (app/src/sync.rs).
+// Fetching mail: each mailbox's Inbox, Sent, Drafts, Archive, Trash and Spam, over IMAP,
+// every few minutes and right after its password changes. Same calls as the Mac app
+// (app/src/sync.rs).
 use crate::App;
 use std::collections::HashSet;
 
@@ -69,6 +70,7 @@ struct New {
     uid: u32,
     from_name: String,
     from_addr: String,
+    to: String,
     subject: String,
     date: i64,
     preview: String,
@@ -90,6 +92,16 @@ fn parse(f: &imap::types::Fetch) -> Option<New> {
             (name, addr)
         })
         .unwrap_or_else(|| ("(unknown sender)".into(), String::new()));
+    // Who it went to (To and Cc), lower case, comma-separated.
+    let to = [msg.to(), msg.cc()]
+        .into_iter()
+        .flatten()
+        .flat_map(|a| a.iter())
+        .filter_map(|x| x.address())
+        .map(|a| a.trim().to_lowercase())
+        .filter(|a| !a.is_empty())
+        .collect::<Vec<_>>()
+        .join(",");
     let date = f.internal_date().map(|d| d.timestamp()).or_else(|| msg.date().map(|d| d.to_timestamp())).unwrap_or_else(crate::db::now);
     let text = msg.body_text(0).map(|t| t.to_string()).unwrap_or_default();
     let preview: String = text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(160).collect();
@@ -97,6 +109,7 @@ fn parse(f: &imap::types::Fetch) -> Option<New> {
         uid,
         from_name,
         from_addr,
+        to,
         subject: msg.subject().unwrap_or("(no subject)").to_string(),
         date,
         preview,
@@ -115,7 +128,7 @@ pub fn sync_mailbox(app: &App, id: i64) {
         })
     };
     let Ok((imap, sealed)) = row else { return };
-    let result = app.key.open(&sealed).and_then(|pw| fetch_inbox(app, id, &imap, &String::from_utf8_lossy(&pw)));
+    let result = app.key.open(&sealed).and_then(|pw| fetch_all(app, id, &imap, &String::from_utf8_lossy(&pw)));
     let db = app.db.lock().unwrap();
     let _ = match result {
         Ok(n) => {
@@ -132,10 +145,52 @@ pub fn sync_mailbox(app: &App, id: i64) {
     };
 }
 
-fn fetch_inbox(app: &App, id: i64, imap: &Imap, password: &str) -> Result<usize, String> {
+/// Every folder of the mailbox, in one connection. The Inbox failing fails the whole fetch;
+/// another folder failing is only logged, and a folder the server doesn't have is skipped.
+fn fetch_all(app: &App, id: i64, imap: &Imap, password: &str) -> Result<usize, String> {
     let mut s = connect(imap, password)?;
-    s.select("INBOX").map_err(|e| format!("Can't open the Inbox: {e}"))?;
-    // The Inbox kept: the newest `max` messages of the last `days` days, as on the Mac.
+    let list = crate::actions::boxes(&mut s);
+    let gmail_search = s.capabilities().map(|c| c.has_str("X-GM-EXT-1")).unwrap_or(false);
+    let mut added = 0;
+    for folder in crate::actions::FOLDERS {
+        let Some(name) = crate::actions::pick(&list, folder) else {
+            let _ = app.db.lock().unwrap().execute("DELETE FROM folders WHERE mailbox_id = ?1 AND folder = ?2", rusqlite::params![id, folder]);
+            continue;
+        };
+        // Gmail's archive is All Mail, which also holds the Inbox and Sent mail: only what is
+        // in neither is archived. Without Gmail's search, it would be every mail twice.
+        let only = if crate::actions::is_all_mail(&list, &name) {
+            if !gmail_search {
+                continue;
+            }
+            " X-GM-RAW \"-in:inbox -in:sent -in:drafts\""
+        } else {
+            ""
+        };
+        if folder != "inbox" {
+            let _ = app.db.lock().unwrap().execute(
+                "INSERT INTO folders (mailbox_id, folder, name) VALUES (?1, ?2, ?3) ON CONFLICT(mailbox_id, folder) DO UPDATE SET name = ?3",
+                rusqlite::params![id, folder, name],
+            );
+        }
+        match fetch_folder(app, id, &mut s, folder, &name, only) {
+            Ok(n) => added += n,
+            Err(e) if folder == "inbox" => {
+                let _ = s.logout();
+                return Err(e);
+            }
+            Err(e) => println!("[mailbox {id}] {folder}: {e}"),
+        }
+    }
+    let _ = s.logout();
+    Ok(added)
+}
+
+/// One folder: the new mail in, flags refreshed, and the mail no longer in it out.
+/// `only` narrows the server search (Gmail's archive).
+fn fetch_folder(app: &App, id: i64, s: &mut Session, folder: &str, name: &str, only: &str) -> Result<usize, String> {
+    s.select(name).map_err(|e| format!("Can't open {name}: {e}"))?;
+    // The folder kept: the newest `max` messages of the last `days` days, as on the Mac.
     let (_, days, max) = settings_of(&app.db.lock().unwrap(), id);
     let since = (chrono::Local::now() - chrono::Duration::days(days)).format("%d-%b-%Y").to_string();
     let newest = |s: &mut Session, q: &str, keep: usize| -> Result<Vec<u32>, String> {
@@ -143,18 +198,19 @@ fn fetch_inbox(app: &App, id: i64, imap: &Imap, password: &str) -> Result<usize,
         v.sort_unstable();
         Ok(if v.len() > keep { v[v.len() - keep..].to_vec() } else { v })
     };
-    let uids = newest(&mut s, &format!("SINCE {since}"), max as usize)?;
+    let uids = newest(s, &format!("SINCE {since}{only}"), max as usize)?;
     let window: HashSet<u32> = uids.iter().copied().collect();
     let known: HashSet<u32> = {
         let db = app.db.lock().unwrap();
-        let mut q = db.prepare("SELECT uid FROM messages WHERE mailbox_id = ?1").map_err(|e| e.to_string())?;
-        let rows = q.query_map([id], |r| r.get::<_, i64>(0)).map_err(|e| e.to_string())?;
+        let mut q = db.prepare("SELECT uid FROM messages WHERE mailbox_id = ?1 AND folder = ?2").map_err(|e| e.to_string())?;
+        let rows = q.query_map(rusqlite::params![id, folder], |r| r.get::<_, i64>(0)).map_err(|e| e.to_string())?;
         rows.filter_map(Result::ok).map(|u| u as u32).collect()
     };
     let (have, missing): (Vec<u32>, Vec<u32>) = uids.into_iter().partition(|u| known.contains(u));
     let mut added = 0;
-    // The first fetch of a mailbox brings old mail: no notifications for it.
-    let first = known.is_empty();
+    // Only new Inbox mail notifies, and not on the first fetch, which brings old mail.
+    let notifies = folder == "inbox" && !known.is_empty();
+    let blocked = blocked_of(&app.db.lock().unwrap(), id);
     let mut fresh: Vec<(i64, String, String, &str)> = Vec::new();
     for chunk in missing.chunks(50) {
         let set = chunk.iter().map(|u| u.to_string()).collect::<Vec<_>>().join(",");
@@ -164,16 +220,17 @@ fn fetch_inbox(app: &App, id: i64, imap: &Imap, password: &str) -> Result<usize,
         for m in news {
             let k = &app.key;
             let sealed = k.seal(&m.raw);
-            let (from_name, from_addr, subject, preview) = (k.seal_str(&m.from_name), k.seal_str(&m.from_addr), k.seal_str(&m.subject), k.seal_str(&m.preview));
+            let (from_name, from_addr, to, subject, preview) =
+                (k.seal_str(&m.from_name), k.seal_str(&m.from_addr), k.seal_str(&m.to), k.seal_str(&m.subject), k.seal_str(&m.preview));
             let n = db
                 .execute(
-                    "INSERT OR IGNORE INTO messages (mailbox_id, uid, from_name, from_addr, subject, date, preview, unread, raw_sealed, starred)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-                    rusqlite::params![id, m.uid, from_name, from_addr, subject, m.date, preview, m.unread, sealed, m.starred],
+                    "INSERT OR IGNORE INTO messages (mailbox_id, folder, uid, from_name, from_addr, to_addr, subject, date, preview, unread, raw_sealed, starred)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                    rusqlite::params![id, folder, m.uid, from_name, from_addr, to, subject, m.date, preview, m.unread, sealed, m.starred],
                 )
                 .unwrap_or(0);
             added += n;
-            if n > 0 && !first && m.unread && m.date > crate::db::now() - 86400 {
+            if n > 0 && notifies && m.unread && m.date > crate::db::now() - 86400 && !blocked.contains(&m.from_addr) {
                 let who = if m.from_name.trim().is_empty() { m.from_addr.clone() } else { m.from_name.clone() };
                 fresh.push((db.last_insert_rowid(), who, m.subject.clone(), crate::push::category(&m.from_addr, &m.subject)));
             }
@@ -188,20 +245,29 @@ fn fetch_inbox(app: &App, id: i64, imap: &Imap, password: &str) -> Result<usize,
             if let Some(uid) = f.uid {
                 let unread = !f.flags().iter().any(|x| matches!(x, imap::types::Flag::Seen));
                 let starred = f.flags().iter().any(|x| matches!(x, imap::types::Flag::Flagged));
-                let _ = db.execute("UPDATE messages SET unread = ?3, starred = ?4 WHERE mailbox_id = ?1 AND uid = ?2", rusqlite::params![id, uid, unread, starred]);
+                let _ = db.execute(
+                    "UPDATE messages SET unread = ?4, starred = ?5 WHERE mailbox_id = ?1 AND folder = ?2 AND uid = ?3",
+                    rusqlite::params![id, folder, uid, unread, starred],
+                );
             }
         }
     }
-    // Mail no longer in the Inbox (archived, deleted elsewhere) goes.
+    // Mail no longer in this folder (moved, deleted elsewhere) goes.
     {
         let db = app.db.lock().unwrap();
         for uid in known.difference(&window) {
-            let _ = db.execute("DELETE FROM messages WHERE mailbox_id = ?1 AND uid = ?2", rusqlite::params![id, uid]);
+            let _ = db.execute("DELETE FROM messages WHERE mailbox_id = ?1 AND folder = ?2 AND uid = ?3", rusqlite::params![id, folder, uid]);
         }
     }
-    let _ = s.logout();
     notify(app, id, fresh);
     Ok(added)
+}
+
+/// The senders the mailbox's owner blocked, lower case.
+pub fn blocked_of(db: &rusqlite::Connection, mailbox: i64) -> HashSet<String> {
+    db.prepare("SELECT l.addr FROM blocked l JOIN mailboxes b ON b.user_id = l.user_id WHERE b.id = ?1")
+        .and_then(|mut q| q.query_map([mailbox], |r| r.get::<_, String>(0))?.collect())
+        .unwrap_or_default()
 }
 
 /// Every mailbox whose password works, as often as its owner chose (Settings → Sync).

@@ -2,17 +2,20 @@ import SwiftUI
 import WebKit
 
 /// The mail's HTML, without its scripts, as tall as its content so the page scrolls as one.
+/// `safe` (a mail in Spam): no picture or anything else from the web, and links do nothing.
 struct HTMLView: View {
     let html: String
+    var safe = false
     @State private var height: CGFloat = 200
 
     var body: some View {
-        Web(html: html, height: $height).frame(height: height)
+        Web(html: html, safe: safe, height: $height).frame(height: height)
     }
 }
 
 private struct Web: UIViewRepresentable {
     let html: String
+    let safe: Bool
     @Binding var height: CGFloat
 
     func makeCoordinator() -> Coordinator { Coordinator(height: $height) }
@@ -29,10 +32,14 @@ private struct Web: UIViewRepresentable {
     }
 
     func updateUIView(_ v: WKWebView, context: Context) {
-        guard context.coordinator.loaded != html else { return }
-        context.coordinator.loaded = html
+        let key = (safe ? "safe:" : "") + html
+        guard context.coordinator.loaded != key else { return }
+        context.coordinator.loaded = key
+        context.coordinator.safe = safe
+        // Only pictures inside the mail itself; nothing is fetched from the web.
+        let csp = safe ? "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src data: cid:; style-src 'unsafe-inline'\">" : ""
         let page = """
-        <html><head><meta name="viewport" content="width=device-width, initial-scale=1">
+        <html><head>\(csp)<meta name="viewport" content="width=device-width, initial-scale=1">
         <style>body{margin:0;font:-apple-system-body;word-wrap:break-word}img{max-width:100%;height:auto}
         @media (prefers-color-scheme: dark){body{background:#fff;border-radius:10px;padding:8px}}</style></head>
         <body>\(html)</body></html>
@@ -42,6 +49,7 @@ private struct Web: UIViewRepresentable {
 
     @MainActor final class Coordinator: NSObject, WKNavigationDelegate {
         var loaded: String?
+        var safe = false
         let height: Binding<CGFloat>
         init(height: Binding<CGFloat>) { self.height = height }
 
@@ -51,9 +59,10 @@ private struct Web: UIViewRepresentable {
             }
         }
 
-        /// Links open in Safari, not inside the mail.
+        /// Links open in Safari, not inside the mail; in Spam they do nothing.
         func webView(_ v: WKWebView, decidePolicyFor a: WKNavigationAction) async -> WKNavigationActionPolicy {
             guard a.navigationType == .linkActivated, let url = a.request.url else { return .allow }
+            if safe { return .cancel }
             await UIApplication.shared.open(url)
             return .cancel
         }

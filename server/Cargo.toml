@@ -18,6 +18,7 @@ imap = "2.4"
 native-tls = "0.2"
 mail-parser = "0.9"
 chrono = "0.4"
+chrono-tz = "0.10"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls", "http2"] }
 jsonwebtoken = "9"
 lettre = { version = "0.11", default-features = false, features = ["smtp-transport", "builder", "hostname", "native-tls"] }

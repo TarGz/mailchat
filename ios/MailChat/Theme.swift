@@ -6,21 +6,34 @@ extension Color {
     }
 }
 
-/// The Mac app's colours, light and dark.
+/// The Mac app's colours, light and dark, as the iPhone mockup gives them.
 struct Palette {
     var paper, card, ink, muted, faint, soft, rust, rustBg, pill, pillInk, green, greenBg, blue, blueBg, red, redBg, amber: Color
+    /// Secondary row text (the mailbox menu's rows that aren't chosen).
+    var sub: Color
+    /// Time and "Original" under a dark (own) bubble.
+    var bubbleMeta: Color
+    /// The fifth avatar colour.
+    var purple: Color
     var dark: Bool
+
+    /// Sender circles: one of these, picked from the name.
+    var avatars: [Color] { [blue, rust, amber, green, purple] }
+    /// The layer under a menu or a sheet.
+    var dim: Color { Color.black.opacity(dark ? 0.5 : 0.28) }
 
     static func make(dark: Bool, paper: Color) -> Palette {
         dark
             ? Palette(paper: paper, card: Color(hex: 0x1C1C1F), ink: Color(hex: 0xF2F2F4), muted: Color(hex: 0x9A9AA0), faint: Color(hex: 0x3A3A40),
                       soft: Color(hex: 0x2A2A2F), rust: Color(hex: 0xD97A5C), rustBg: Color(hex: 0x452A22), pill: Color(hex: 0xF2F2F4), pillInk: Color(hex: 0x1C1C1E),
                       green: Color(hex: 0x6FB88A), greenBg: Color(hex: 0x22382B), blue: Color(hex: 0x7C93F0), blueBg: Color(hex: 0x232B4A),
-                      red: Color(hex: 0xE5675B), redBg: Color(hex: 0x47231F), amber: Color(hex: 0xE0A21E), dark: true)
-            : Palette(paper: paper, card: .white, ink: Color(hex: 0x1D1D1F), muted: Color(hex: 0x8A8A8E), faint: Color(hex: 0xE8E7E3),
-                      soft: Color(hex: 0xEFEEEA), rust: Color(hex: 0xB05238), rustBg: Color(hex: 0xFBEAE5), pill: Color(hex: 0x1C1C1E), pillInk: .white,
-                      green: Color(hex: 0x2E7D4F), greenBg: Color(hex: 0xE3F2E8), blue: Color(hex: 0x3455D8), blueBg: Color(hex: 0xE6EBFB),
-                      red: Color(hex: 0xC83A2E), redBg: Color(hex: 0xFBE4E1), amber: Color(hex: 0xD9822B), dark: false)
+                      red: Color(hex: 0xE5675B), redBg: Color(hex: 0x47231F), amber: Color(hex: 0xE0A21E),
+                      sub: Color(hex: 0xB8B8BE), bubbleMeta: Color(hex: 0x55555A), purple: Color(hex: 0xA48AD0), dark: true)
+            : Palette(paper: paper, card: .white, ink: Color(hex: 0x1C1C1F), muted: Color(hex: 0x8A8A8E), faint: Color(hex: 0xE7E7E3),
+                      soft: Color(hex: 0xEEEEEA), rust: Color(hex: 0xB05237), rustBg: Color(hex: 0xFAEAE4), pill: Color(hex: 0x1C1C1E), pillInk: .white,
+                      green: Color(hex: 0x2E7D4F), greenBg: Color(hex: 0xE3F2E8), blue: Color(hex: 0x3455D8), blueBg: Color(hex: 0xE6EBFA),
+                      red: Color(hex: 0xC8392E), redBg: Color(hex: 0xFAE4E1), amber: Color(hex: 0xD9822B),
+                      sub: Color(hex: 0x55555A), bubbleMeta: Color(hex: 0xB8B8BB), purple: Color(hex: 0x8A6BB8), dark: false)
     }
 }
 
@@ -70,7 +83,7 @@ struct RoundButton: View {
     @Environment(\.pal) private var pal
     let icon: String
     var dark = false
-    var size: CGFloat = 48
+    var size: CGFloat = 44
     var on = false
     let action: () -> Void
 
@@ -81,7 +94,7 @@ struct RoundButton: View {
                 .foregroundStyle(dark ? pal.pillInk : (on ? pal.amber : pal.ink))
                 .frame(width: size, height: size)
                 .background(dark ? pal.pill : pal.card, in: Circle())
-                .shadow(color: .black.opacity(pal.dark ? 0.35 : 0.07), radius: 12, y: 6)
+                .cardShadow(pal)
         }
         .buttonStyle(Press())
     }
@@ -121,6 +134,11 @@ struct Press: ButtonStyle {
 extension View {
     /// The soft shadow under cards and floating buttons.
     func cardShadow(_ pal: Palette) -> some View {
-        shadow(color: .black.opacity(pal.dark ? 0.35 : 0.06), radius: 12, y: 6)
+        shadow(color: .black.opacity(pal.dark ? 0.35 : 0.07), radius: 7, y: 2)
+    }
+
+    /// The deeper shadow under a menu card that floats over the page.
+    func menuShadow(_ pal: Palette) -> some View {
+        shadow(color: .black.opacity(pal.dark ? 0.5 : 0.14), radius: 15, y: 10)
     }
 }

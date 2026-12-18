@@ -21,6 +21,9 @@ iPhone : Associated Domain + AASA (Team ID). Mac (egui, pas d'AutoFill) : Touch 
 ### Touch ID au lieu des mots de passe
 Ne plus taper le mot de passe du trousseau à chaque mise à jour : Touch ID à la place.
 
+### Réglages Sync partagés Mac / iPhone
+Un changement de Sync sur l'iPhone (ex. every minute) doit s'appliquer aussi au Mac, et inversement.
+
 ## Notes for the agent
 
 - Check this file before starting any task involving the affected areas.
