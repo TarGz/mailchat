@@ -1184,8 +1184,8 @@ mod tests {
         assert_eq!(known_ids(&msgs, 0), (HashSet::from([10]), HashSet::new()));
         assert_eq!(in_inbox(&msgs, 0, 5), None);
         // The server's Inbox window is empty: only our own mail has left it.
-        assert_eq!(left_inbox(&msgs, 0, &HashSet::new(), at(-1000), |_| false), [0]);
-        assert!(left_inbox(&msgs, 0, &HashSet::new(), at(-1000), |u| u == 10).is_empty());
+        assert_eq!(left_inbox(&msgs, 0, &HashSet::new(), |_| false), [0]);
+        assert!(left_inbox(&msgs, 0, &HashSet::new(), |u| u == 10).is_empty());
         sent.found = None;
         assert_eq!(known_ids(&[sent], 0).1, HashSet::from([6]));
     }

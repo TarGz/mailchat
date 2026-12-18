@@ -45,7 +45,12 @@ struct InboxView: View {
             Button("Archive All Read Mail") {
                 store.list(tab).filter { !$0.unread }.forEach { store.archive($0, token: session.token) }
             }
-            Button("Refresh Now") { Task { await reload() } }
+            Button("Refresh Now") {
+                Task {
+                    if let t = session.token { try? await API.syncNow(token: t) }
+                    await reload()
+                }
+            }
         }
     }
 
@@ -60,6 +65,7 @@ struct InboxView: View {
         case .signatures: SignaturesPage()
         case let .signature(email): SignatureEditor(email: email)
         case .appearance: AppearancePage()
+        case .sync: SyncPage()
         }
     }
 
@@ -87,7 +93,7 @@ struct InboxView: View {
             List {
                 if store.mailboxes.isEmpty && !store.loading && store.error == nil {
                     VStack(spacing: 0) {
-                        EmptyState(icon: "tray.and.arrow.down", title: "Add your first mailbox", text: "Lofimail reads your mail from it every 3 minutes.")
+                        EmptyState(icon: "tray.and.arrow.down", title: "Add your first mailbox", text: "Lofimail reads your mail from it every few minutes.")
                         PillButton(title: "Add a Mailbox", icon: "plus", height: 52) { router.path.append(Route.addMailbox) }
                             .padding(.horizontal, 40)
                     }

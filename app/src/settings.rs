@@ -165,10 +165,11 @@ pub(super) fn in_inbox(msgs: &[Msg], ai: usize, uid: u32) -> Option<usize> {
 }
 
 /// Messages the server's Inbox no longer has, though it should: they were moved elsewhere.
-pub(super) fn left_inbox(msgs: &[Msg], ai: usize, on_server: &HashSet<u32>, since: DateTime<Local>, pending: impl Fn(u32) -> bool) -> Vec<usize> {
+/// `on_server` is every UID of the server's Inbox, whatever its age.
+pub(super) fn left_inbox(msgs: &[Msg], ai: usize, on_server: &HashSet<u32>, pending: impl Fn(u32) -> bool) -> Vec<usize> {
     msgs.iter()
         .enumerate()
-        .filter(|(_, m)| m.found.is_none() && m.account == ai && m.server_box.is_none() && m.folder == Folder::Inbox && m.received >= since)
+        .filter(|(_, m)| m.found.is_none() && m.account == ai && m.server_box.is_none() && m.folder == Folder::Inbox)
         .filter(|(_, m)| m.uid.map_or(false, |u| !on_server.contains(&u) && !pending(u)))
         .map(|(i, _)| i)
         .collect()
@@ -431,7 +432,7 @@ impl App {
         // Gone from the server's Inbox: archived, moved or deleted on another device. It leaves
         // the list; if it was archived, the archive folder brings it back below.
         let pending = |u: u32| self.pending_flags.contains(&(email.to_string(), "INBOX".to_string(), u));
-        let left = left_inbox(&self.msgs, ai, &r.inbox_uids, r.since, pending);
+        let left = left_inbox(&self.msgs, ai, &r.inbox_uids, pending);
         let gone = left.len();
         let mut drop: HashSet<usize> = left.into_iter().collect();
         // Archive is the server's archive folder: what it holds, nothing else.

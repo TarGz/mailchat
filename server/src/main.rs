@@ -287,6 +287,67 @@ async fn add_mailbox(State(app): State<App>, h: HeaderMap, Json(b): Json<AddMail
     Ok(Json(json!({ "id": id })))
 }
 
+/// Settings → Sync: how often the server checks this account's mailboxes, and which mail it keeps.
+async fn sync_get(State(app): State<App>, h: HeaderMap) -> Res {
+    let user = user_of(&app, &h)?;
+    let db = app.db.lock().unwrap();
+    let (m, d, n) = db
+        .query_row("SELECT interval_minutes, days, max_messages FROM sync_settings WHERE user_id = ?1", [user], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?))
+        })
+        .unwrap_or((5, 30, 250));
+    Ok(Json(json!({ "interval_minutes": m, "days": d, "max_messages": n })))
+}
+
+#[derive(Deserialize)]
+struct SyncBody {
+    interval_minutes: i64,
+    days: i64,
+    max_messages: i64,
+}
+
+async fn sync_put(State(app): State<App>, h: HeaderMap, Json(b): Json<SyncBody>) -> Res {
+    let user = user_of(&app, &h)?;
+    // The Mac app's choices only.
+    if ![0, 1, 5, 15, 30].contains(&b.interval_minutes) || ![7, 30, 90, 365].contains(&b.days) || ![100, 250, 500, 1000].contains(&b.max_messages) {
+        return Err(fail(StatusCode::BAD_REQUEST, "unknown value"));
+    }
+    app.db
+        .lock()
+        .unwrap()
+        .execute(
+            "INSERT INTO sync_settings (user_id, interval_minutes, days, max_messages) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(user_id) DO UPDATE SET interval_minutes = ?2, days = ?3, max_messages = ?4",
+            rusqlite::params![user, b.interval_minutes, b.days, b.max_messages],
+        )
+        .map_err(internal)?;
+    // The new window applies now, not at the next check.
+    tokio::task::spawn_blocking(move || sync_user(&app, user));
+    Ok(Json(json!({ "ok": true })))
+}
+
+/// Refresh Now: fetch every mailbox of this account, then answer.
+async fn sync_now(State(app): State<App>, h: HeaderMap) -> Res {
+    let user = user_of(&app, &h)?;
+    tokio::task::spawn_blocking(move || sync_user(&app, user)).await.map_err(internal)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+fn sync_user(app: &App, user: i64) {
+    let ids: Vec<i64> = {
+        let db = app.db.lock().unwrap();
+        let mut q = match db.prepare("SELECT id FROM mailboxes WHERE user_id = ?1 AND status != 'auth_failed'") {
+            Ok(q) => q,
+            Err(_) => return,
+        };
+        let rows = q.query_map([user], |r| r.get(0));
+        rows.map(|r| r.filter_map(Result::ok).collect()).unwrap_or_default()
+    };
+    for id in ids {
+        fetch::sync_mailbox(app, id);
+    }
+}
+
 #[derive(Deserialize)]
 struct NewPassword {
     password: String,
@@ -325,7 +386,7 @@ async fn messages(State(app): State<App>, h: HeaderMap, Query(q): Query<ListQuer
     let db = app.db.lock().unwrap();
     let mut st = db
         .prepare(
-            "SELECT m.id, m.mailbox_id, b.email, m.from_name, m.from_addr, m.subject, m.date, m.preview, m.unread
+            "SELECT m.id, m.mailbox_id, b.email, m.from_name, m.from_addr, m.subject, m.date, m.preview, m.unread, m.starred
              FROM messages m JOIN mailboxes b ON b.id = m.mailbox_id
              WHERE b.user_id = ?1 AND (?2 IS NULL OR m.mailbox_id = ?2) AND (?3 IS NULL OR m.date < ?3)
              ORDER BY m.date DESC LIMIT ?4",
@@ -339,6 +400,7 @@ async fn messages(State(app): State<App>, h: HeaderMap, Query(q): Query<ListQuer
                 "from_name": k.open_str(&r.get::<_, Vec<u8>>(3)?), "from_addr": k.open_str(&r.get::<_, Vec<u8>>(4)?),
                 "subject": k.open_str(&r.get::<_, Vec<u8>>(5)?),
                 "date": r.get::<_, i64>(6)?, "preview": k.open_str(&r.get::<_, Vec<u8>>(7)?), "unread": r.get::<_, bool>(8)?,
+                "starred": r.get::<_, bool>(9)?,
             }))
         })
         .map_err(internal)?;
@@ -368,6 +430,8 @@ async fn act(State(app): State<App>, h: HeaderMap, Path((id, action)): Path<(i64
     let _ = match action {
         actions::Action::Read => db.execute("UPDATE messages SET unread = 0 WHERE id = ?1", [id]),
         actions::Action::Unread => db.execute("UPDATE messages SET unread = 1 WHERE id = ?1", [id]),
+        actions::Action::Star => db.execute("UPDATE messages SET starred = 1 WHERE id = ?1", [id]),
+        actions::Action::Unstar => db.execute("UPDATE messages SET starred = 0 WHERE id = ?1", [id]),
         a if a.leaves_inbox() => db.execute("DELETE FROM messages WHERE id = ?1", [id]),
         _ => Ok(0),
     };
@@ -446,7 +510,7 @@ async fn main() {
     let app = App { db: Arc::new(Mutex::new(conn)), key: Arc::new(key), invite, push };
 
     let poller = app.clone();
-    std::thread::spawn(move || fetch::poll_forever(poller, std::time::Duration::from_secs(180)));
+    std::thread::spawn(move || fetch::poll_forever(poller, std::time::Duration::from_secs(60)));
 
     let routes = Router::new()
         .route("/api/health", get(|| async { Json(json!({ "ok": true })) }))
@@ -461,6 +525,8 @@ async fn main() {
         .route("/api/messages/:id/:action", post(act))
         .route("/api/devices", post(add_device))
         .route("/api/send", post(send_mail))
+        .route("/api/sync", get(sync_get).put(sync_put))
+        .route("/api/sync/now", post(sync_now))
         .route("/api/devices/test", post(test_push))
         .route("/api/devices/:token", delete(remove_device))
         .with_state(app);

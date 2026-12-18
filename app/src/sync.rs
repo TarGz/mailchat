@@ -419,8 +419,8 @@ pub struct SyncResult {
     pub inbox_new: Vec<Fetched>,
     /// Read / starred state of the Inbox messages this Mac already has (uid, seen, flagged).
     pub inbox_flags: Vec<(u32, bool, bool)>,
-    /// Every Inbox message the server has in the download window: anything this Mac shows
-    /// in its Inbox that isn't here was archived, moved or deleted elsewhere.
+    /// Every Inbox message the server has, whatever its age: anything this Mac shows in its
+    /// Inbox that isn't here was archived, moved or deleted elsewhere.
     pub inbox_uids: std::collections::HashSet<u32>,
     /// Start of the download window.
     pub since: DateTime<Local>,
@@ -838,10 +838,27 @@ fn fetch(
     }
     let since = since_dt.format("%d-%b-%Y").to_string();
     let window = format!("SINCE {since}");
-    let (new, flags, all) = fetch_folder(&mut session, &window, s.max_messages as usize, known_inbox, &a.email)?;
+    let (new, mut flags, _) = fetch_folder(&mut session, &window, s.max_messages as usize, known_inbox, &a.email)?;
+    // Mail kept here from before the window: still in the Inbox on the server, and read or
+    // starred there since? Without this, a mail older than the window stays unread here for
+    // good once it is read on the iPhone, and stays here once it is archived elsewhere.
+    let exists: std::collections::HashSet<u32> = session.uid_search("ALL").map_err(|e| format!("Search failed: {e}"))?.into_iter().collect();
+    let seen: std::collections::HashSet<u32> = flags.iter().map(|f| f.0).collect();
+    let older: Vec<u32> = known_inbox.iter().copied().filter(|u| exists.contains(u) && !seen.contains(u)).collect();
+    for chunk in older.chunks(200) {
+        let set = chunk.iter().map(|u| u.to_string()).collect::<Vec<_>>().join(",");
+        let fetches = session.uid_fetch(set, "(UID FLAGS)").map_err(|e| format!("Reading flags failed: {e}"))?;
+        for f in fetches.iter() {
+            if let Some(uid) = f.uid {
+                let fl = f.flags();
+                flags.push((uid, fl.iter().any(|x| matches!(x, imap::types::Flag::Seen)), fl.iter().any(|x| matches!(x, imap::types::Flag::Flagged))));
+            }
+        }
+    }
     result.inbox_new = new;
     result.inbox_flags = flags;
-    result.inbox_uids = all;
+    // Every UID in the server's Inbox, whatever its age: what is not there has left it.
+    result.inbox_uids = exists;
     // Sent: the same window, half as many messages.
     if let Some(sent) = find_box(&mut session, BoxKind::Sent) {
         if session.select(&sent).is_ok() {
@@ -882,6 +899,65 @@ fn fetch(
     }
     let _ = session.logout();
     Ok(result)
+}
+
+/// `Lofimail --check-sync`: for each account, the mail server's unread Inbox mail of the download
+/// window against what
+/// this Mac's cache shows as unread in its Inbox. Read-only (EXAMINE); prints counts and UIDs,
+/// never a subject or a password. Exit code 1 when they differ.
+pub fn check_sync() -> i32 {
+    let Loaded::Ok(cfg) = load_config() else {
+        eprintln!("no settings");
+        return 2;
+    };
+    let cache = crate::cache::load();
+    let mut differ = false;
+    for a in &cfg.accounts {
+        let pw = match load_password(&a.email) {
+            Ok(p) => p,
+            Err(_) => {
+                println!("{}: no password on this Mac", a.email);
+                continue;
+            }
+        };
+        let r = (|| -> Result<(std::collections::HashSet<u32>, std::collections::HashSet<u32>), String> {
+            let mut s = connect(a, &pw)?;
+            s.examine("INBOX").map_err(|e| e.to_string())?;
+            // The download window, as the Mac and the Lofimail server use it.
+            let since = (Local::now() - chrono::Duration::days(cfg.sync.days as i64)).format("%d-%b-%Y").to_string();
+            let unseen = s.uid_search(&format!("UNSEEN SINCE {since}")).map_err(|e| e.to_string())?.into_iter().collect();
+            let all = s.uid_search("ALL").map_err(|e| e.to_string())?.into_iter().collect();
+            let _ = s.logout();
+            Ok((unseen, all))
+        })();
+        let (unseen, all) = match r {
+            Ok(x) => x,
+            Err(e) => {
+                println!("{}: {e}", a.email);
+                differ = true;
+                continue;
+            }
+        };
+        let mine: Vec<&crate::cache::Cached> = cache.get(&a.email).map(|v| v.iter().filter(|m| m.folder == crate::mail::Folder::Inbox && m.server_box.is_none()).collect()).unwrap_or_default();
+        let mac_unread: std::collections::HashSet<u32> = mine.iter().filter(|m| m.unread && m.snoozed_until.is_none()).filter_map(|m| m.uid).collect();
+        let mac_all: std::collections::HashSet<u32> = mine.iter().filter_map(|m| m.uid).collect();
+        let read_here: Vec<u32> = unseen.iter().copied().filter(|u| mac_all.contains(u) && !mac_unread.contains(u)).collect();
+        let missing: Vec<u32> = unseen.iter().copied().filter(|u| !mac_all.contains(u)).collect();
+        let unread_here: Vec<u32> = mac_unread.iter().copied().filter(|u| !unseen.contains(u) && all.contains(u)).collect();
+        let gone: Vec<u32> = mac_all.iter().copied().filter(|u| !all.contains(u)).collect();
+        println!(
+            "{}: server unread {} · Mac unread {} · unread on server but read here {:?} · unread on server, missing here {:?} · read on server but unread here {:?} · gone from server Inbox, still here {}",
+            a.email,
+            unseen.len(),
+            mac_unread.len(),
+            read_here,
+            missing,
+            unread_here,
+            gone.len()
+        );
+        differ |= !read_here.is_empty() || !missing.is_empty() || !unread_here.is_empty() || !gone.is_empty();
+    }
+    if differ { 1 } else { 0 }
 }
 
 // ---------------- sending (SMTP) ----------------

@@ -122,7 +122,12 @@ struct WideHome: View {
                 Button {
                     store.list(tab).filter { !$0.unread }.forEach { store.archive($0, token: session.token) }
                 } label: { Label("Archive All Read Mail", systemImage: "archivebox") }
-                Button { Task { await reload() } } label: { Label("Refresh Now", systemImage: "arrow.clockwise") }
+                Button {
+                    Task {
+                        if let t = session.token { try? await API.syncNow(token: t) }
+                        await reload()
+                    }
+                } label: { Label("Refresh Now", systemImage: "arrow.clockwise") }
             } label: {
                 Image(systemName: "ellipsis").font(.system(size: 17, weight: .semibold)).foregroundStyle(pal.ink)
                     .frame(width: 44, height: 44).background(pal.card, in: Circle()).cardShadow(pal)
@@ -138,7 +143,7 @@ struct WideHome: View {
         return List {
             if store.mailboxes.isEmpty && !store.loading && store.error == nil {
                 VStack(spacing: 0) {
-                    EmptyState(icon: "tray.and.arrow.down", title: "Add your first mailbox", text: "Lofimail reads your mail from it every 3 minutes.")
+                    EmptyState(icon: "tray.and.arrow.down", title: "Add your first mailbox", text: "Lofimail reads your mail from it every few minutes.")
                     PillButton(title: "Add a Mailbox", icon: "plus", height: 52) { router.path.append(Route.addMailbox) }
                         .frame(maxWidth: 360)
                 }

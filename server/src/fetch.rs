@@ -3,8 +3,16 @@
 use crate::App;
 use std::collections::HashSet;
 
-/// How many of the newest Inbox messages are kept per mailbox.
-const KEEP: usize = 300;
+/// The sync settings of a mailbox's owner: (check every N minutes, days kept, most messages).
+/// Same choices and defaults as the Mac app (app/src/sync.rs SyncSettings): 5, 30, 250.
+pub fn settings_of(db: &rusqlite::Connection, mailbox: i64) -> (i64, i64, i64) {
+    db.query_row(
+        "SELECT s.interval_minutes, s.days, s.max_messages FROM mailboxes b JOIN sync_settings s ON s.user_id = b.user_id WHERE b.id = ?1",
+        [mailbox],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )
+    .unwrap_or((5, 30, 250))
+}
 
 pub struct Imap {
     pub host: String,
@@ -65,6 +73,7 @@ struct New {
     date: i64,
     preview: String,
     unread: bool,
+    starred: bool,
     raw: Vec<u8>,
 }
 
@@ -92,6 +101,7 @@ fn parse(f: &imap::types::Fetch) -> Option<New> {
         date,
         preview,
         unread: !f.flags().iter().any(|x| matches!(x, imap::types::Flag::Seen)),
+        starred: f.flags().iter().any(|x| matches!(x, imap::types::Flag::Flagged)),
         raw: raw.to_vec(),
     })
 }
@@ -125,11 +135,15 @@ pub fn sync_mailbox(app: &App, id: i64) {
 fn fetch_inbox(app: &App, id: i64, imap: &Imap, password: &str) -> Result<usize, String> {
     let mut s = connect(imap, password)?;
     s.select("INBOX").map_err(|e| format!("Can't open the Inbox: {e}"))?;
-    let mut uids: Vec<u32> = s.uid_search("ALL").map_err(|e| format!("Search failed: {e}"))?.into_iter().collect();
-    uids.sort_unstable();
-    if uids.len() > KEEP {
-        uids = uids[uids.len() - KEEP..].to_vec();
-    }
+    // The Inbox kept: the newest `max` messages of the last `days` days, as on the Mac.
+    let (_, days, max) = settings_of(&app.db.lock().unwrap(), id);
+    let since = (chrono::Local::now() - chrono::Duration::days(days)).format("%d-%b-%Y").to_string();
+    let newest = |s: &mut Session, q: &str, keep: usize| -> Result<Vec<u32>, String> {
+        let mut v: Vec<u32> = s.uid_search(q).map_err(|e| format!("Search failed: {e}"))?.into_iter().collect();
+        v.sort_unstable();
+        Ok(if v.len() > keep { v[v.len() - keep..].to_vec() } else { v })
+    };
+    let uids = newest(&mut s, &format!("SINCE {since}"), max as usize)?;
     let window: HashSet<u32> = uids.iter().copied().collect();
     let known: HashSet<u32> = {
         let db = app.db.lock().unwrap();
@@ -153,9 +167,9 @@ fn fetch_inbox(app: &App, id: i64, imap: &Imap, password: &str) -> Result<usize,
             let (from_name, from_addr, subject, preview) = (k.seal_str(&m.from_name), k.seal_str(&m.from_addr), k.seal_str(&m.subject), k.seal_str(&m.preview));
             let n = db
                 .execute(
-                    "INSERT OR IGNORE INTO messages (mailbox_id, uid, from_name, from_addr, subject, date, preview, unread, raw_sealed)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-                    rusqlite::params![id, m.uid, from_name, from_addr, subject, m.date, preview, m.unread, sealed],
+                    "INSERT OR IGNORE INTO messages (mailbox_id, uid, from_name, from_addr, subject, date, preview, unread, raw_sealed, starred)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                    rusqlite::params![id, m.uid, from_name, from_addr, subject, m.date, preview, m.unread, sealed, m.starred],
                 )
                 .unwrap_or(0);
             added += n;
@@ -165,7 +179,7 @@ fn fetch_inbox(app: &App, id: i64, imap: &Imap, password: &str) -> Result<usize,
             }
         }
     }
-    // Read state of the mail already here, as it is on the server now.
+    // Read and starred state of the mail already here, as it is on the server now.
     for chunk in have.chunks(200) {
         let set = chunk.iter().map(|u| u.to_string()).collect::<Vec<_>>().join(",");
         let fetches = s.uid_fetch(set, "(UID FLAGS)").map_err(|e| format!("Reading flags failed: {e}"))?;
@@ -173,7 +187,8 @@ fn fetch_inbox(app: &App, id: i64, imap: &Imap, password: &str) -> Result<usize,
         for f in fetches.iter() {
             if let Some(uid) = f.uid {
                 let unread = !f.flags().iter().any(|x| matches!(x, imap::types::Flag::Seen));
-                let _ = db.execute("UPDATE messages SET unread = ?3 WHERE mailbox_id = ?1 AND uid = ?2", rusqlite::params![id, uid, unread]);
+                let starred = f.flags().iter().any(|x| matches!(x, imap::types::Flag::Flagged));
+                let _ = db.execute("UPDATE messages SET unread = ?3, starred = ?4 WHERE mailbox_id = ?1 AND uid = ?2", rusqlite::params![id, uid, unread, starred]);
             }
         }
     }
@@ -189,14 +204,23 @@ fn fetch_inbox(app: &App, id: i64, imap: &Imap, password: &str) -> Result<usize,
     Ok(added)
 }
 
-/// Every few minutes, every mailbox whose password works.
+/// Every mailbox whose password works, as often as its owner chose (Settings → Sync).
+/// `every` is how often the list is looked at.
 pub fn poll_forever(app: App, every: std::time::Duration) {
     loop {
         let ids: Vec<i64> = {
             let db = app.db.lock().unwrap();
-            let mut q = db.prepare("SELECT id FROM mailboxes WHERE status != 'auth_failed'").unwrap();
-            let rows = q.query_map([], |r| r.get(0)).unwrap();
-            rows.filter_map(Result::ok).collect()
+            let mut q = db.prepare("SELECT id, last_sync FROM mailboxes WHERE status != 'auth_failed'").unwrap();
+            let rows = q.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Option<i64>>(1)?))).unwrap();
+            let now = crate::db::now();
+            rows.filter_map(Result::ok)
+                .filter(|(id, last)| {
+                    let (minutes, _, _) = settings_of(&db, *id);
+                    // 0: only when asked (Refresh Now).
+                    minutes > 0 && last.map_or(true, |t| now - t >= minutes * 60 - 30)
+                })
+                .map(|(id, _)| id)
+                .collect()
         };
         for id in ids {
             sync_mailbox(&app, id);

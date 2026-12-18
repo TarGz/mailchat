@@ -29,6 +29,8 @@ enum API {
         let date: Int64
         let preview: String
         let unread: Bool
+        /// IMAP \Flagged, as the Mac shows it. Missing from an older server.
+        let starred: Bool?
     }
 
     struct Message: Decodable {
@@ -119,6 +121,28 @@ enum API {
     /// read, unread, star, unstar, archive or spam, done on the mail server by the Lofimail server.
     static func act(token: String, id: Int64, _ action: String) async throws {
         let _: [String: Bool] = try await call("POST", "/api/messages/\(id)/\(action)", token: token, body: nil)
+    }
+
+    /// Settings → Sync: the same three settings as the Mac app, kept by the Lofimail server.
+    struct Sync: Codable, Equatable {
+        var interval_minutes: Int
+        var days: Int
+        var max_messages: Int
+        /// The Mac app's defaults.
+        static let standard = Sync(interval_minutes: 5, days: 30, max_messages: 250)
+    }
+
+    static func sync(token: String) async throws -> Sync {
+        try await call("GET", "/api/sync", token: token, body: nil)
+    }
+
+    static func setSync(token: String, _ s: Sync) async throws {
+        let _: [String: Bool] = try await call("PUT", "/api/sync", token: token, body: try JSONEncoder().encode(s))
+    }
+
+    /// Refresh Now: the server reads every mailbox now, then answers.
+    static func syncNow(token: String) async throws {
+        let _: [String: Bool] = try await call("POST", "/api/sync/now", token: token, body: nil)
     }
 
     static func send(token: String, mailbox: Int64, to: [String], subject: String, body: String) async throws {

@@ -76,7 +76,9 @@ struct SettingsView: View {
                             Cell(icon: "signature", tint: Color(hex: 0x13838F), bg: Color(hex: 0x13838F).opacity(0.13), title: "Signatures")
                         }
                         Hairline()
-                        Cell(icon: "arrow.triangle.2.circlepath", tint: pal.green, bg: pal.greenBg, title: "Sync", detail: "The server fetches every 3 minutes", chevron: false)
+                        NavigationLink(value: Route.sync) {
+                            Cell(icon: "arrow.triangle.2.circlepath", tint: pal.green, bg: pal.greenBg, title: "Sync", detail: "How often, and which mail is kept")
+                        }
                     }
                     .buttonStyle(.plain)
 
@@ -268,6 +270,82 @@ struct MailboxesPage: View {
 }
 
 /// Automatic (follows the iPhone), Light or Dark, and which light and dark background.
+/// The Mac app's Sync settings, for the Lofimail server: same choices, same defaults.
+struct SyncPage: View {
+    @Environment(Session.self) private var session
+    @Environment(\.pal) private var pal
+    @State private var s = API.Sync.standard
+    @State private var loaded = false
+    @State private var error: String?
+
+    var body: some View {
+        Page(title: "Sync") {
+            ScrollView {
+                VStack(spacing: 0) {
+                    SectionHead(text: "Schedule")
+                    Group2 {
+                        row("clock", "Check for new mail", [1, 5, 15, 30, 0], \.interval_minutes, Self.interval)
+                        Hairline()
+                        row("tray", "Download mail from", [7, 30, 90, 365], \.days, Self.days)
+                        Hairline()
+                        row("doc", "Most messages per mailbox", [100, 250, 500, 1000], \.max_messages) { "\($0) messages" }
+                    }
+                    Note(text: error ?? "The Lofimail server checks your mailboxes and keeps this mail for your iPhone and iPad. Older messages stay on the mail server.")
+                }
+                .padding(.bottom, 40)
+            }
+        }
+        .task {
+            guard let t = session.token, let got = try? await API.sync(token: t) else { return }
+            s = got
+            loaded = true
+        }
+    }
+
+    static func interval(_ m: Int) -> String {
+        switch m { case 0: "Only when I ask"; case 1: "Every minute"; case 5: "Every 5 minutes"; case 15: "Every 15 minutes"; default: "Every 30 minutes" }
+    }
+
+    static func days(_ d: Int) -> String {
+        switch d { case 7: "Last 7 days"; case 30: "Last 30 days"; case 90: "Last 90 days"; default: "Last year" }
+    }
+
+    private func row(_ icon: String, _ title: String, _ choices: [Int], _ key: WritableKeyPath<API.Sync, Int>, _ label: @escaping (Int) -> String) -> some View {
+        HStack(spacing: 14) {
+            Image(systemName: icon).font(.system(size: 17, weight: .medium)).foregroundStyle(pal.green)
+                .frame(width: 38, height: 38).background(pal.greenBg, in: RoundedRectangle(cornerRadius: 12))
+            Text(title).font(.system(size: 16.5)).foregroundStyle(pal.ink)
+            Spacer()
+            Menu {
+                ForEach(choices, id: \.self) { c in
+                    Button { save(key, c) } label: {
+                        if s[keyPath: key] == c { Label(label(c), systemImage: "checkmark") } else { Text(label(c)) }
+                    }
+                }
+            } label: {
+                Text(label(s[keyPath: key])).font(.system(size: 15)).foregroundStyle(pal.muted)
+            }
+            .disabled(!loaded)
+        }
+        .padding(.horizontal, 16).padding(.vertical, 12)
+    }
+
+    private func save(_ key: WritableKeyPath<API.Sync, Int>, _ v: Int) {
+        let before = s
+        s[keyPath: key] = v
+        guard let t = session.token else { return }
+        Task {
+            do {
+                try await API.setSync(token: t, s)
+                error = nil
+            } catch {
+                s = before
+                self.error = "Not saved: \(error.localizedDescription)"
+            }
+        }
+    }
+}
+
 struct AppearancePage: View {
     @Environment(Appearance.self) private var look
     @Environment(\.pal) private var pal
@@ -420,7 +498,7 @@ struct AddMailboxPage: View {
                         .disabled(busy || !email.contains("@") || password.isEmpty)
                         .opacity(email.contains("@") && !password.isEmpty ? 1 : 0.4)
                         .padding(.horizontal, 12).padding(.top, 24)
-                    Note(text: "The Lofimail server keeps the password encrypted and fetches this mailbox every 3 minutes. Your other devices get it too.")
+                    Note(text: "The Lofimail server keeps the password encrypted and fetches this mailbox every few minutes (Settings → Sync). Your other devices get it too.")
                 }
                 .padding(.bottom, 40)
             }

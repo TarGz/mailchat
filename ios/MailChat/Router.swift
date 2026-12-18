@@ -4,7 +4,7 @@ enum Route: Hashable {
     case reader(ids: [Int64], id: Int64)
     case search
     case settings
-    case account, mailboxes, addMailbox, signatures, signature(String), appearance
+    case account, mailboxes, addMailbox, signatures, signature(String), appearance, sync
 }
 
 struct Contact: Hashable { var name: String; var addr: String }

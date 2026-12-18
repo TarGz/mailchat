@@ -3,9 +3,9 @@ name: iPhone
 # Builds the iPhone app (ios/): a simulator build kept as MailChat-simulator.zip (for Appetize),
 # then a signed build sent to TestFlight. Signing is automatic with the App Store Connect API key:
 # its .p8 is the ASC_KEY_P8 secret; the key ID and issuer ID below are not secret on their own.
+# Run by hand only: the Mac Studio builds and uploads (scripts/ios-testflight.sh). Each run here
+# makes a new signing certificate, and Apple allows only a few.
 on:
-  push:
-    paths: ["ios/**", ".github/workflows/ios.yml"]
   workflow_dispatch:
 
 jobs:

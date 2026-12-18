@@ -56,6 +56,18 @@ pub fn open(dir: &Path) -> Result<Connection, String> {
     .map_err(|e| e.to_string())?;
     // Which kinds of mail notify this iPhone: people, orders, others (comma-separated).
     let _ = c.execute("ALTER TABLE devices ADD COLUMN kinds TEXT NOT NULL DEFAULT 'people'", []);
+    // Starred (IMAP \Flagged), so the iPhone shows the same stars as the Mac.
+    let _ = c.execute("ALTER TABLE messages ADD COLUMN starred INTEGER NOT NULL DEFAULT 0", []);
+    // Sync settings of each Lofimail account, as the Mac app has them. Defaults: the Mac's.
+    c.execute_batch(
+        "CREATE TABLE IF NOT EXISTS sync_settings (
+             user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+             interval_minutes INTEGER NOT NULL DEFAULT 5,
+             days INTEGER NOT NULL DEFAULT 30,
+             max_messages INTEGER NOT NULL DEFAULT 250
+         );",
+    )
+    .map_err(|e| e.to_string())?;
     Ok(c)
 }
 

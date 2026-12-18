@@ -1,8 +1,24 @@
 // Lofimail version. Must match `version` in app/Cargo.toml, which the binary reads.
 // Every commit bumps both together and adds an entry at the top of CHANGELOG.
-const VERSION = "0.33.3";
+const VERSION = "0.34.0";
 
 const CHANGELOG = [
+  {
+    version: "0.34.0",
+    date: "2026-12-18",
+    changes: [
+      "iPhone/iPad: Settings → Sync opens, with the Mac's settings and defaults (check every 5 minutes, last 30 days, 250 messages), kept by the server",
+      "iPhone/iPad: Refresh Now makes the server read the mailboxes right away",
+      "iPhone/iPad: a conversation is the same subject from the same sender, so opening one receipt no longer marks other senders' receipts read",
+      "iPhone/iPad: stars come from the mail server (\\Flagged), as on the Mac",
+      "iPhone/iPad: mail hidden by an archive the server never got comes back; archive, spam and delete wait for Undo to expire",
+      "iPhone/iPad: the version shown is the project's (0.34.0), not 0.1.0",
+      "Server: keeps the mail of the account's Sync window (default 30 days, 250 messages), like the Mac, and stores the star",
+      "Mac: read state and archive are refreshed for every mail shown, even older than the window",
+      "Mac: `--check-sync` compares the mail server's unread mail with the Mac, read-only",
+      "Builds: TestFlight build number taken from App Store Connect; GitHub no longer builds the iPhone app on each push",
+    ],
+  },
   {
     version: "0.33.3",
     date: "2026-12-18",
