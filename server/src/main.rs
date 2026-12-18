@@ -6,6 +6,7 @@
 //   MAILCHAT_ADDR    where to listen (default 127.0.0.1:8787)
 //   MAILCHAT_INVITE  the code needed to create a Lofimail account; unset: no one can sign up
 //   APNS_*           notifications to the iPhone app: see push.rs
+mod actions;
 mod crypto;
 mod db;
 mod fetch;
@@ -344,6 +345,35 @@ async fn messages(State(app): State<App>, h: HeaderMap, Query(q): Query<ListQuer
     Ok(Json(json!({ "messages": rows.filter_map(Result::ok).collect::<Vec<_>>() })))
 }
 
+/// Read, unread, star, unstar, archive or spam one message: done on the mail server, then here.
+async fn act(State(app): State<App>, h: HeaderMap, Path((id, action)): Path<(i64, String)>) -> Res {
+    let user = user_of(&app, &h)?;
+    let action = actions::Action::parse(&action).ok_or_else(|| fail(StatusCode::NOT_FOUND, "No such action"))?;
+    let (imap, uid, sealed) = {
+        let db = app.db.lock().unwrap();
+        db.query_row(
+            "SELECT b.host, b.port, b.username, m.uid, b.pw_sealed FROM messages m JOIN mailboxes b ON b.id = m.mailbox_id WHERE m.id = ?1 AND b.user_id = ?2",
+            rusqlite::params![id, user],
+            |r| Ok((fetch::Imap { host: r.get(0)?, port: r.get::<_, i64>(1)? as u16, username: r.get(2)? }, r.get::<_, i64>(3)? as u32, r.get::<_, Vec<u8>>(4)?)),
+        )
+        .map_err(|_| fail(StatusCode::NOT_FOUND, "No such message"))?
+    };
+    let password = String::from_utf8_lossy(&app.key.open(&sealed).map_err(internal)?).to_string();
+    let r = tokio::task::spawn_blocking(move || actions::apply(&imap, &password, uid, action)).await.map_err(internal)?;
+    if let Err(e) = r {
+        println!("[act] message {id}: {e}");
+        return Err(fail(StatusCode::BAD_GATEWAY, e));
+    }
+    let db = app.db.lock().unwrap();
+    let _ = match action {
+        actions::Action::Read => db.execute("UPDATE messages SET unread = 0 WHERE id = ?1", [id]),
+        actions::Action::Unread => db.execute("UPDATE messages SET unread = 1 WHERE id = ?1", [id]),
+        a if a.leaves_inbox() => db.execute("DELETE FROM messages WHERE id = ?1", [id]),
+        _ => Ok(0),
+    };
+    Ok(Json(json!({ "ok": true })))
+}
+
 /// One message, whole: who it went to, its text and its HTML.
 async fn message(State(app): State<App>, h: HeaderMap, Path(id): Path<i64>) -> Res {
     let user = user_of(&app, &h)?;
@@ -428,6 +458,7 @@ async fn main() {
         .route("/api/credentials", get(credentials))
         .route("/api/messages", get(messages))
         .route("/api/messages/:id", get(message))
+        .route("/api/messages/:id/:action", post(act))
         .route("/api/devices", post(add_device))
         .route("/api/send", post(send_mail))
         .route("/api/devices/test", post(test_push))
