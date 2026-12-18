@@ -68,6 +68,9 @@ struct Root: View {
             if p == .active, let t = session.token, UserDefaults.standard.object(forKey: "notify") as? Bool ?? true {
                 Task { await Push.enable(session: t) }
             }
+            // Back in front: the list as the server has it now (read on the Mac, archived on the
+            // iPad), and what this device still has to send.
+            if p == .active, let t = session.token { Task { try? await store.load(token: t) } }
         }
     }
 

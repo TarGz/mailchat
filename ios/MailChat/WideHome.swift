@@ -48,7 +48,8 @@ struct WideHome: View {
             }
             .buttonStyle(.plain)
             .popover(isPresented: $menuOpen, arrowEdge: .top) {
-                WideMailboxMenu(tab: $tab, close: { menuOpen = false }).environment(\.pal, pal)
+                WideMailboxMenu(tab: $tab, close: { menuOpen = false })
+                    .environment(\.pal, pal).environment(store).environment(router).environment(session)
             }
             Button { router.path.append(Route.search) } label: {
                 HStack(spacing: 10) {

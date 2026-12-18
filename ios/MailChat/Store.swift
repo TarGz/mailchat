@@ -69,7 +69,11 @@ final class Store {
 
     private var hidden: Set<Int64> { didSet { save(hidden, "hidden") } }
     private var stars: [String: Bool] { didSet { UserDefaults.standard.set(stars, forKey: "stars") } }
-    private var reads: [String: Bool] { didSet { UserDefaults.standard.set(reads, forKey: "reads") } }
+    /// What this device did to a mail and the server has not confirmed yet, by "id kind" (kind:
+    /// read, star, move) → action. It wins over the server's state only until the server says
+    /// done; then the server's state, shared with the Mac and the other devices, is the truth.
+    private var pending: [String: String] { didSet { UserDefaults.standard.set(pending, forKey: "pending") } }
+    private var flushing = false
 
     private static let colors: [UInt32] = [0x3455D8, 0xD9822B, 0x2E7D4F, 0x8A4FD8, 0xC83A2E]
 
@@ -78,7 +82,14 @@ final class Store {
         recent = d.stringArray(forKey: "recent") ?? []
         hidden = Set((d.array(forKey: "hidden") as? [Int64]) ?? [])
         stars = (d.dictionary(forKey: "stars") as? [String: Bool]) ?? [:]
-        reads = (d.dictionary(forKey: "reads") as? [String: Bool]) ?? [:]
+        var queued = (d.dictionary(forKey: "pending") as? [String: String]) ?? [:]
+        // Before the server knew how to mark mail read, this device kept its reads for itself,
+        // for ever. Send them once, then forget them: the server's state is the one that counts.
+        if let old = d.dictionary(forKey: "reads") as? [String: Bool] {
+            for (id, read) in old where read && queued["\(id) read"] == nil { queued["\(id) read"] = "read" }
+            d.removeObject(forKey: "reads")
+        }
+        pending = queued
         signatures = (d.data(forKey: "signatures").flatMap { try? JSONDecoder().decode([String: Signature].self, from: $0) }) ?? [:]
     }
 
@@ -105,9 +116,10 @@ final class Store {
         all = got.map { s in
             Mail(id: s.id, mailboxId: s.mailbox_id, mailbox: s.mailbox, fromName: s.from_name, fromAddr: s.from_addr, subject: s.subject,
                  date: Date(timeIntervalSince1970: TimeInterval(s.date)), preview: s.preview,
-                 unread: reads["\(s.id)"].map { !$0 } ?? s.unread, starred: stars["\(s.id)"] ?? false)
+                 unread: pending["\(s.id) read"].map { $0 == "unread" } ?? s.unread, starred: stars["\(s.id)"] ?? false)
         }
         error = nil
+        flush(token)
     }
 
     // MARK: lists
@@ -222,7 +234,6 @@ final class Store {
         guard !ids.isEmpty else { return }
         for i in all.indices where ids.contains(all[i].id) {
             all[i].unread = !read
-            reads["\(all[i].id)"] = read
         }
         send(ids, read ? "read" : "unread", token)
     }
@@ -243,10 +254,32 @@ final class Store {
         send([m.id], on ? "star" : "unstar", token)
     }
 
-    /// The server may not do it yet: then it stays done on this iPhone.
+    /// Queue the change, then send it. What fails stays queued and goes again at the next load.
     private func send(_ ids: [Int64], _ action: String, _ token: String?) {
-        guard let token else { return }
-        Task { for id in ids { try? await API.act(token: token, id: id, action) } }
+        let kind = switch action { case "read", "unread": "read"; case "star", "unstar": "star"; default: "move" }
+        for id in ids { pending["\(id) \(kind)"] = action }
+        if let token { flush(token) }
+    }
+
+    /// Send every queued change, one at a time. Done: off the queue. A mail the server no longer
+    /// has (404): off the queue too. Anything else (no network, mail server down): kept.
+    func flush(_ token: String) {
+        guard !flushing, !pending.isEmpty else { return }
+        flushing = true
+        Task { @MainActor in
+            defer { flushing = false }
+            for (key, action) in pending {
+                guard let id = key.split(separator: " ").first.flatMap({ Int64($0) }) else { pending[key] = nil; continue }
+                do {
+                    try await API.act(token: token, id: id, action)
+                    if pending[key] == action { pending[key] = nil }
+                } catch let e as API.Failure where e.status == 404 || e.status == 400 {
+                    pending[key] = nil
+                } catch {
+                    print("[sync] \(action) \(id) failed: \(error.localizedDescription)")
+                }
+            }
+        }
     }
 }
 
