@@ -14,6 +14,8 @@ enum Push {
     static var denied = false
     /// Why the last try to register this iPhone failed, for the test button.
     static var problem: String?
+    /// The mail of the notification just tapped, until the app opens it.
+    static var opening: Int64?
 
     /// The kinds of mail that notify this iPhone, as chosen in Settings (people by default).
     static var kinds: [String] {
@@ -94,4 +96,17 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     func userNotificationCenter(_ c: UNUserNotificationCenter, willPresent n: UNNotification) async -> UNNotificationPresentationOptions {
         [.banner, .sound]
     }
+
+    /// A tapped notification: the app fetches the mail again, then opens this one (see Root).
+    func userNotificationCenter(_ c: UNUserNotificationCenter, didReceive r: UNNotificationResponse) async {
+        guard let id = (r.notification.request.content.userInfo["message"] as? NSNumber)?.int64Value else { return }
+        await MainActor.run {
+            Push.opening = id
+            NotificationCenter.default.post(name: .openMail, object: nil)
+        }
+    }
+}
+
+extension Notification.Name {
+    static let openMail = Notification.Name("openMail")
 }

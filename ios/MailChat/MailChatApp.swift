@@ -55,11 +55,29 @@ struct Root: View {
         .task(id: session.token) {
             if let t = session.token, UserDefaults.standard.object(forKey: "notify") as? Bool ?? true { await Push.enable(session: t) }
         }
+        // A tapped notification, whether the app was open or not.
+        .onReceive(NotificationCenter.default.publisher(for: .openMail)) { _ in openFromNotification() }
+        .task(id: session.token) { openFromNotification() }
         // Each time the app comes back: register again, in case the server missed it.
         .onChange(of: phase) { _, p in
             if p == .active, let t = session.token, UserDefaults.standard.object(forKey: "notify") as? Bool ?? true {
                 Task { await Push.enable(session: t) }
             }
+        }
+    }
+
+    /// The mail of a tapped notification is usually newer than the list: fetch it, then open it.
+    private func openFromNotification() {
+        guard let id = Push.opening, let t = session.token else { return }
+        Push.opening = nil
+        Task {
+            if store.mail(id) == nil { try? await store.load(token: t) }
+            guard let m = store.mail(id) else {
+                store.toast = Toast(text: "This mail isn't here anymore")
+                return
+            }
+            router.path = NavigationPath()
+            router.open(m, in: [m])
         }
     }
 }
