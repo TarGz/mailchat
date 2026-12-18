@@ -57,22 +57,22 @@ pub fn install(ctx: eframe::egui::Context, tx: Sender<MenuAction>) -> Option<Men
     let acc = |m: Modifiers, c: Code| Some(Accelerator::new(Some(m), c));
     let item = |id: &str, text: &str, a: Option<Accelerator>| MenuItem::with_id(id, text, true, a);
 
-    let about = AboutMetadata { name: Some("MailChat".into()), version: Some(env!("CARGO_PKG_VERSION").into()), ..Default::default() };
+    let about = AboutMetadata { name: Some("Lofimail".into()), version: Some(env!("CARGO_PKG_VERSION").into()), ..Default::default() };
     let app_menu = Submenu::with_items(
-        "MailChat",
+        "Lofimail",
         true,
         &[
-            &PredefinedMenuItem::about(Some("About MailChat"), Some(about)),
+            &PredefinedMenuItem::about(Some("About Lofimail"), Some(about)),
             &PredefinedMenuItem::separator(),
             &item("settings", "Settings…", acc(cmd, Code::Comma)),
             &PredefinedMenuItem::separator(),
             &PredefinedMenuItem::services(None),
             &PredefinedMenuItem::separator(),
-            &PredefinedMenuItem::hide(Some("Hide MailChat")),
+            &PredefinedMenuItem::hide(Some("Hide Lofimail")),
             &PredefinedMenuItem::hide_others(None),
             &PredefinedMenuItem::show_all(None),
             &PredefinedMenuItem::separator(),
-            &PredefinedMenuItem::quit(Some("Quit MailChat")),
+            &PredefinedMenuItem::quit(Some("Quit Lofimail")),
         ],
     )
     .ok()?;

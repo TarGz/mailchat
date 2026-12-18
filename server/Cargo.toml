@@ -2,7 +2,7 @@
 name = "mailchat-server"
 version = "0.1.0"
 edition = "2021"
-description = "MailChat server: accounts, mailboxes kept encrypted, mail fetched for the iPhone app"
+description = "Lofimail server: accounts, mailboxes kept encrypted, mail fetched for the iPhone app"
 
 [dependencies]
 axum = "0.7"

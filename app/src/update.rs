@@ -38,7 +38,7 @@ pub fn start(tx: Sender<UpdateEvent>, ctx: eframe::egui::Context) {
 
 fn fetch() -> Result<(String, String, Option<String>), String> {
     let resp = agent()?.get(&format!("https://api.github.com/repos/{REPO}/releases/latest"))
-        .set("User-Agent", concat!("MailChat/", env!("CARGO_PKG_VERSION")))
+        .set("User-Agent", concat!("Lofimail/", env!("CARGO_PKG_VERSION")))
         .set("Accept", "application/vnd.github+json")
         .timeout(Duration::from_secs(10))
         .call()
@@ -61,7 +61,7 @@ fn fetch() -> Result<(String, String, Option<String>), String> {
 /// The .app we are running from, or None when running as a bare binary.
 pub fn current_bundle() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
-    // .../MailChat.app/Contents/MacOS/MailChat
+    // .../Lofimail.app/Contents/MacOS/Lofimail
     let app = exe.parent()?.parent()?.parent()?;
     if app.extension().map_or(false, |e| e == "app") {
         Some(app.to_path_buf())
@@ -83,7 +83,7 @@ pub fn install(asset: String, tx: Sender<UpdateEvent>, ctx: eframe::egui::Contex
 }
 
 fn do_install(asset: &str) -> Result<(), String> {
-    let current = current_bundle().ok_or("MailChat is not running from its .app bundle")?;
+    let current = current_bundle().ok_or("Lofimail is not running from its .app bundle")?;
     let parent = current.parent().ok_or("no folder above the app")?.to_path_buf();
     // Same folder as the app, so every move below is a rename on one volume.
     let work = parent.join(".mailchat-update");
@@ -113,7 +113,7 @@ fn do_install(asset: &str) -> Result<(), String> {
     let old = parent.join(format!(".mailchat-old-{}.app", std::process::id()));
     std::fs::rename(&current, &old).map_err(|e| format!("cannot move the old app aside: {e}"))?;
     if let Err(e) = std::fs::rename(&fresh, &current) {
-        // Put it back rather than leave the Mac with no MailChat at all.
+        // Put it back rather than leave the Mac with no Lofimail at all.
         let _ = std::fs::rename(&old, &current);
         return Err(format!("cannot put the new app in place: {e}"));
     }
@@ -135,7 +135,7 @@ fn agent() -> Result<ureq::Agent, String> {
 
 fn download(url: &str, to: &Path) -> Result<(), String> {
     let resp = agent()?.get(url)
-        .set("User-Agent", concat!("MailChat/", env!("CARGO_PKG_VERSION")))
+        .set("User-Agent", concat!("Lofimail/", env!("CARGO_PKG_VERSION")))
         .timeout(Duration::from_secs(120))
         .call()
         .map_err(|e| format!("download: {e}"))?;

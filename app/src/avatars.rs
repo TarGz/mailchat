@@ -176,7 +176,7 @@ fn find(agent: &ureq::Agent, email: &str) -> Option<(Vec<u8>, bool)> {
 }
 
 fn get(agent: &ureq::Agent, url: &str, limit: u64) -> Option<(Vec<u8>, String)> {
-    let r = agent.get(url).set("User-Agent", concat!("MailChat/", env!("CARGO_PKG_VERSION"))).call().ok()?;
+    let r = agent.get(url).set("User-Agent", concat!("Lofimail/", env!("CARGO_PKG_VERSION"))).call().ok()?;
     let ct = r.content_type().to_string();
     let mut buf = Vec::new();
     use std::io::Read;

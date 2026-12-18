@@ -17,6 +17,8 @@ struct ReaderView: View {
     @State private var enter: Edge = .bottom
     @State private var more = false
     @State private var reply = ""
+    /// Opened on an unread mail: only unread mails come next; after the last one, back to the list.
+    @State private var unreadRun: Bool?
 
     private let go: CGFloat = 110
     private let pull: CGFloat = 90
@@ -28,7 +30,7 @@ struct ReaderView: View {
 
     private var next: Mail? {
         guard let i = ids.firstIndex(of: id) else { return nil }
-        return ids[(i + 1)...].lazy.compactMap { store.mail($0) }.first
+        return ids[(i + 1)...].lazy.compactMap { store.mail($0) }.first { unreadRun != true || $0.unread }
     }
 
     private var prev: Mail? {
@@ -62,7 +64,12 @@ struct ReaderView: View {
                 Button("Move to Spam", role: .destructive) { leave(.spam) }
             }
         }
-        .task(id: id) { if let m = store.mail(id) { store.setRead(m, true, token: session.token) } }
+        .task(id: id) {
+            if let m = store.mail(id) {
+                if unreadRun == nil { unreadRun = m.unread }
+                store.setRead(m, true, token: session.token)
+            }
+        }
     }
 
     // MARK: parts
@@ -249,7 +256,7 @@ struct ReaderView: View {
                 store.toast = Toast(text: "Sent")
             } catch {
                 reply = text
-                store.toast = Toast(text: (error as? API.Failure)?.status == 404 ? "Sending isn't on the MailChat server yet" : error.localizedDescription)
+                store.toast = Toast(text: (error as? API.Failure)?.status == 404 ? "Sending isn't on the Lofimail server yet" : error.localizedDescription)
             }
         }
     }

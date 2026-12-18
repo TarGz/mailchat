@@ -1,7 +1,7 @@
 // Add to todo: turn the mail being read into a task, in Reminders (macOS) or in OpenTodo.
 //
 // Reminders is driven through AppleScript (osascript): the first time, macOS asks whether
-// MailChat may control Reminders. OpenTodo is your own server: POST /api/v1/tasks with a token
+// Lofimail may control Reminders. OpenTodo is your own server: POST /api/v1/tasks with a token
 // you create there (Settings → Integrations → API tokens). The token stays in this Mac's
 // keychain; only the server address is in the shared settings.
 use crate::sync::TodoTarget;
@@ -76,7 +76,7 @@ fn to_reminders(task: &Task) -> Outcome {
     }
     let err = String::from_utf8_lossy(&out.stderr);
     if err.contains("-1743") {
-        Err("MailChat may not control Reminders: allow it in System Settings → Privacy & Security → Automation".into())
+        Err("Lofimail may not control Reminders: allow it in System Settings → Privacy & Security → Automation".into())
     } else {
         Err(format!("Reminders refused: {}", err.trim()))
     }
@@ -106,7 +106,7 @@ fn to_opentodo(server: &str, task: &Task) -> Outcome {
         .post(&format!("{base}/api/v1/tasks"))
         .set("Authorization", &format!("Bearer {token}"))
         .set("Idempotency-Key", &key)
-        .set("User-Agent", concat!("MailChat/", env!("CARGO_PKG_VERSION")))
+        .set("User-Agent", concat!("Lofimail/", env!("CARGO_PKG_VERSION")))
         .set("Content-Type", "application/json")
         .send_string(&body.to_string())
     {

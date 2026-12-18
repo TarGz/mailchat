@@ -2,13 +2,13 @@ import SwiftUI
 import UIKit
 import UserNotifications
 
-/// New-mail notifications: iOS asks once, then this iPhone's token goes to the MailChat server,
+/// New-mail notifications: iOS asks once, then this iPhone's token goes to the Lofimail server,
 /// which sends a notification for each new mail from a person (see server/src/push.rs).
 @MainActor
 enum Push {
     /// This iPhone's address at Apple, once iOS gives it.
     static var device: String?
-    /// The MailChat session to send it with.
+    /// The Lofimail session to send it with.
     static var session: String?
     /// Turned off in iOS Settings: the toggle says so.
     static var denied = false
@@ -35,7 +35,7 @@ enum Push {
         let granted = (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])) ?? false
         denied = !granted
         guard granted else {
-            problem = "Notifications are turned off in iOS Settings → MailChatTerraz"
+            problem = "Notifications are turned off in iOS Settings → Lofimail"
             return
         }
         UIApplication.shared.registerForRemoteNotifications()

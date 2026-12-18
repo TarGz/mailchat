@@ -1,6 +1,6 @@
 import Foundation
 
-/// The MailChat server: the iPhone app only talks to it, never to the mail servers.
+/// The Lofimail server: the iPhone app only talks to it, never to the mail servers.
 enum API {
     static let server = URL(string: "https://mailchat.terraz.org")!
 
@@ -63,7 +63,7 @@ enum API {
         return t.token
     }
 
-    /// A new MailChat account; the server asks for its invitation code.
+    /// A new Lofimail account; the server asks for its invitation code.
     static func signUp(email: String, password: String, invite: String) async throws -> String {
         let body = try JSONSerialization.data(withJSONObject: ["email": email, "password": password, "invite": invite])
         let t: Token = try await call("POST", "/api/signup", token: nil, body: body)
@@ -116,7 +116,7 @@ enum API {
         try await call("GET", "/api/messages/\(id)", token: token, body: nil)
     }
 
-    /// read, unread, star, unstar, archive or spam, done on the mail server by the MailChat server.
+    /// read, unread, star, unstar, archive or spam, done on the mail server by the Lofimail server.
     static func act(token: String, id: Int64, _ action: String) async throws {
         let _: [String: Bool] = try await call("POST", "/api/messages/\(id)/\(action)", token: token, body: nil)
     }
@@ -140,7 +140,7 @@ enum API {
         do {
             (data, resp) = try await URLSession.shared.data(for: req)
         } catch {
-            throw Failure(status: 0, message: "Couldn't reach the MailChat server")
+            throw Failure(status: 0, message: "Couldn't reach the Lofimail server")
         }
         let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(status) else {

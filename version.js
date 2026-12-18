@@ -1,8 +1,19 @@
-// MailChat version. Must match `version` in app/Cargo.toml, which the binary reads.
+// Lofimail version. Must match `version` in app/Cargo.toml, which the binary reads.
 // Every commit bumps both together and adds an entry at the top of CHANGELOG.
-const VERSION = "0.31.0";
+const VERSION = "0.32.0";
 
 const CHANGELOG = [
+  {
+    version: "0.32.0",
+    date: "2026-12-18",
+    changes: [
+      "The app is renamed Lofimail: Mac window, menu, About and settings, iPhone and iPad name and screens, release zip, notification title",
+      "Bundle IDs, keychain entries, data folders and the server address stay the same, so nothing is lost",
+      "iPhone: reading from an unread mail goes through unread mails only, then back to the list after the last one",
+      "iPad: the list looks like the Mac: one white card, no colour bars, Already read as its own card",
+      "Design: redesign of iPhone, iPad and Mac in design/mailchat-redesign.figcraft (FigCraft) and design/redesign-iphone.html",
+    ],
+  },
   {
     version: "0.31.0",
     date: "2026-12-17",

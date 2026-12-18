@@ -54,7 +54,7 @@ struct Toast: Identifiable {
     var undo: (() -> Void)?
 }
 
-/// The mail of every mailbox, as fetched by the MailChat server, plus what was done on this
+/// The mail of every mailbox, as fetched by the Lofimail server, plus what was done on this
 /// iPhone (archived, starred, read), kept until the server has it.
 @MainActor @Observable
 final class Store {

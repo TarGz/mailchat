@@ -7,7 +7,7 @@
 //   * the binary must run from a .app bundle with a CFBundleIdentifier. Outside one,
 //     currentNotificationCenter() has no bundle to attach to, so everything here is a no-op
 //     rather than a crash: `cargo run` stays usable.
-//   * the bundle must be signed, ad-hoc is enough (`codesign -s - MailChat.app`).
+//   * the bundle must be signed, ad-hoc is enough (`codesign -s - Lofimail.app`).
 use std::ptr::NonNull;
 use std::sync::mpsc;
 use std::time::Duration;
@@ -26,7 +26,7 @@ use objc2_user_notifications::{
 pub enum Status {
     /// Not running from a .app bundle: macOS has nothing to register.
     Unbundled,
-    /// Never asked yet. Asking is what puts MailChat in the System Settings list.
+    /// Never asked yet. Asking is what puts Lofimail in the System Settings list.
     NotDetermined,
     Denied,
     Authorized,
@@ -39,7 +39,7 @@ impl Status {
             Status::Authorized => "Allowed by macOS.",
             Status::Denied => "Refused in System Settings. Banners will not appear until you allow them there.",
             Status::NotDetermined => "macOS has not been asked yet.",
-            Status::Unbundled => "Running outside MailChat.app, so macOS has nothing to register. Banners are off.",
+            Status::Unbundled => "Running outside Lofimail.app, so macOS has nothing to register. Banners are off.",
             Status::Unknown => "macOS did not answer.",
         }
     }
@@ -58,7 +58,7 @@ fn center() -> Option<Retained<UNUserNotificationCenter>> {
 /// System Settings → Notifications; later calls are answered from what was decided then.
 pub fn request() {
     let Some(c) = center() else {
-        eprintln!("[notify] no bundle identifier: running outside MailChat.app, nothing to register");
+        eprintln!("[notify] no bundle identifier: running outside Lofimail.app, nothing to register");
         return;
     };
     eprintln!("[notify] asking macOS, bundle {:?}, path {:?}", bundle_id(), bundle_path());

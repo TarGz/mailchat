@@ -129,99 +129,125 @@ struct WideHome: View {
     private func list(_ narrow: Bool) -> some View {
         let all = store.list(tab)
         let unread = all.filter(\.unread), read = unreadOnly ? [] : all.filter { !$0.unread }
+        let openRead = fold || unread.isEmpty
         return List {
             if store.mailboxes.isEmpty && !store.loading && store.error == nil {
                 VStack(spacing: 0) {
-                    EmptyState(icon: "tray.and.arrow.down", title: "Add your first mailbox", text: "MailChat reads your mail from it every 3 minutes.")
+                    EmptyState(icon: "tray.and.arrow.down", title: "Add your first mailbox", text: "Lofimail reads your mail from it every 3 minutes.")
                     PillButton(title: "Add a Mailbox", icon: "plus", height: 52) { router.path.append(Route.addMailbox) }
                         .frame(maxWidth: 360)
                 }
                 .frame(maxWidth: .infinity)
-                .wideRow()
+                .wideRow().listRowBackground(Color.clear)
             } else if unread.isEmpty && read.isEmpty {
                 EmptyState(icon: tab == .starred ? "star" : "checkmark",
                            title: store.loading ? "Loading…" : (store.error != nil ? "Couldn't load your mail" : (tab == .starred ? "No starred mail" : "All done")),
                            text: store.error ?? (tab == .starred ? "Star a mail to keep it here." : "Nothing left here."))
                     .frame(maxWidth: .infinity)
-                    .wideRow()
+                    .wideRow().listRowBackground(Color.clear)
             }
-            if !unread.isEmpty {
-                Section { ForEach(unread) { m in row(m, all, narrow) } }
+            ForEach(Array(unread.enumerated()), id: \.element.id) { k, m in
+                row(m, all, narrow, first: k == 0, last: k == unread.count - 1)
             }
             if !read.isEmpty {
-                Section {
-                    Button { withAnimation(.snappy) { fold.toggle() } } label: {
-                        HStack(spacing: 12) {
-                            Image(systemName: "checkmark.circle").foregroundStyle(pal.green)
-                            Text("Already read").fontWeight(.semibold).foregroundStyle(pal.ink)
-                            Text("\(read[0].who)\(read.count > 1 ? " and others" : "") · \(read.count) message\(read.count > 1 ? "s" : "")")
-                                .foregroundStyle(pal.muted).lineLimit(1)
-                            Spacer()
-                            Image(systemName: "chevron.down").font(.system(size: 13, weight: .semibold)).foregroundStyle(pal.muted)
-                                .rotationEffect(.degrees(fold || unread.isEmpty ? 180 : 0))
-                        }
-                        .font(.system(size: 15)).padding(.horizontal, 20).padding(.vertical, 16).contentShape(Rectangle())
+                if !unread.isEmpty { Color.clear.frame(height: 14).wideRow().listRowBackground(Color.clear) }
+                Button { withAnimation(.snappy) { fold.toggle() } } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "checkmark.circle.fill").font(.system(size: 15)).foregroundStyle(pal.green)
+                        Text("Already read").fontWeight(.semibold).foregroundStyle(pal.ink)
+                        Text("\(read[0].who)\(read.count > 1 ? " and others" : "") · \(read.count) message\(read.count > 1 ? "s" : "")")
+                            .foregroundStyle(pal.muted).lineLimit(1)
+                        Spacer()
+                        Image(systemName: "chevron.down").font(.system(size: 11, weight: .bold)).foregroundStyle(pal.ink)
+                            .frame(width: 26, height: 26).background(pal.faint, in: Circle())
+                            .rotationEffect(.degrees(openRead ? 180 : 0))
                     }
-                    .buttonStyle(.plain)
-                    .wideRow()
-                    if fold || unread.isEmpty { ForEach(read) { m in row(m, all, narrow) } }
+                    .font(.system(size: 14.5)).padding(.horizontal, 18).frame(height: 50).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .wideRow()
+                .listRowBackground(card(first: true, last: !openRead))
+                if openRead {
+                    ForEach(Array(read.enumerated()), id: \.element.id) { k, m in
+                        row(m, all, narrow, first: false, last: k == read.count - 1)
+                    }
                 }
             }
         }
-        .listStyle(.insetGrouped)
+        .listStyle(.plain)
         .scrollContentBackground(.hidden)
-        .listSectionSpacing(14)
-        .contentMargins(.horizontal, 0, for: .scrollContent)
         .contentMargins(.bottom, 40, for: .scrollContent)
         .environment(\.defaultMinListRowHeight, 0)
         .refreshable { await reload() }
     }
 
-    private func row(_ m: Mail, _ all: [Mail], _ narrow: Bool) -> some View {
+    /// The white list card, as on the Mac: rounded only at its two ends.
+    private func card(first: Bool, last: Bool) -> some View {
+        let r: CGFloat = 18
+        return UnevenRoundedRectangle(topLeadingRadius: first ? r : 0, bottomLeadingRadius: last ? r : 0,
+                                      bottomTrailingRadius: last ? r : 0, topTrailingRadius: first ? r : 0)
+            .fill(pal.card)
+    }
+
+    private func row(_ m: Mail, _ all: [Mail], _ narrow: Bool, first: Bool, last: Bool) -> some View {
         WideRow(m: m, narrow: narrow)
             .wideRow()
-            .listRowBackground(pal.card)
+            .listRowBackground(card(first: first, last: last))
             .onTapGesture { router.open(m, in: all) }
             .modifier(MailSwipes(m: m))
     }
 }
 
-/// One mail on one line, as on the Mac: account mark, unread dot, picture, sender, subject and
-/// the start of the text, time, category.
+/// One mail on one line, as on the Mac: unread dot, picture, sender, subject and the start of
+/// the text, star, count, time, category.
 struct WideRow: View {
     @Environment(\.pal) private var pal
-    @Environment(Store.self) private var store
     let m: Mail
     let narrow: Bool
 
     var body: some View {
-        HStack(spacing: 12) {
-            Circle().fill(m.unread ? pal.blue : .clear).frame(width: 8, height: 8)
-            AvatarView(name: m.who, email: m.fromAddr, size: 36)
-            (Text(m.who) + Text(m.count > 1 ? "  \(m.count)" : "").foregroundStyle(pal.muted).fontWeight(.regular))
-                .font(.system(size: 15.5, weight: m.unread ? .semibold : .regular))
-                .foregroundStyle(m.unread ? pal.ink : pal.ink.opacity(0.75))
+        HStack(spacing: 0) {
+            Circle().fill(m.unread ? pal.blue : .clear).frame(width: 7, height: 7)
+                .frame(width: 22)
+            AvatarView(name: m.who, email: m.fromAddr, size: 28)
+                .padding(.trailing, 12)
+            Text(m.who)
+                .font(.system(size: 14.5, weight: m.unread ? .semibold : .regular))
+                .foregroundStyle(m.unread ? pal.ink : pal.muted)
                 .lineLimit(1)
-                .frame(width: narrow ? 130 : 170, alignment: .leading)
-            (Text(m.subject.isEmpty ? "(no subject)" : m.subject).font(.system(size: 15.5, weight: m.unread ? .semibold : .regular))
-                .foregroundColor(m.unread ? pal.ink : pal.ink.opacity(0.75))
-                + Text(narrow ? "" : "   " + m.preview).font(.system(size: 14)).foregroundColor(pal.muted))
+                .frame(width: narrow ? 120 : 140, alignment: .leading)
+                .padding(.trailing, 12)
+            (Text(m.subject.isEmpty ? "(no subject)" : m.subject).font(.system(size: 14.5, weight: m.unread ? .semibold : .regular))
+                .foregroundColor(m.unread ? pal.ink : pal.muted)
+                + Text(narrow ? "" : "  " + m.preview).font(.system(size: 13.5)).foregroundColor(pal.muted))
                 .lineLimit(1)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            HStack(spacing: 5) {
-                if m.starred { Image(systemName: "star.fill").font(.system(size: 11)).foregroundStyle(pal.amber) }
-                Text(m.date.shortLabel).monospacedDigit()
+            HStack(spacing: 10) {
+                if m.starred { Image(systemName: "star.fill").font(.system(size: 12)).foregroundStyle(pal.amber) }
+                if m.count > 1 {
+                    Text("\(m.count)").font(.system(size: 11.5)).foregroundStyle(pal.muted).monospacedDigit()
+                        .padding(.horizontal, 6).frame(minWidth: 18, minHeight: 18).background(pal.faint, in: Capsule())
+                }
+                Text(m.date.shortLabel).font(.system(size: 13)).foregroundStyle(pal.muted).monospacedDigit()
+                if !narrow { chip }
             }
-            .font(.system(size: 13.5)).foregroundStyle(pal.muted)
-            .frame(width: 76, alignment: .trailing)
-            if !narrow { CategoryTag(category: m.category).frame(width: 78) }
+            .padding(.leading, 12)
         }
-        .padding(.leading, 14).padding(.trailing, 16)
-        .frame(height: 62)
-        .overlay(alignment: .leading) {
-            RoundedRectangle(cornerRadius: 2).fill(store.color(m.mailboxId)).frame(width: 3).padding(.vertical, 14)
-        }
+        .padding(.leading, 6).padding(.trailing, 16)
+        .frame(height: 50)
         .contentShape(Rectangle())
+    }
+
+    /// The category, as the Mac's small square-cornered chip.
+    private var chip: some View {
+        let (label, fg, bg): (String, Color, Color) = switch m.category {
+        case .people: ("People", pal.rust, pal.rustBg)
+        case .orders: ("Orders", pal.green, pal.greenBg)
+        case .others: ("Others", pal.blue, pal.blueBg)
+        }
+        return Text(label).font(.system(size: 11.5, weight: .medium)).foregroundStyle(fg)
+            .padding(.horizontal, 8).frame(height: 20)
+            .background(bg, in: RoundedRectangle(cornerRadius: 6))
     }
 }
 

@@ -1,4 +1,4 @@
-// The MailChat account, on the MailChat server (https://mailchat.terraz.org): sign up, sign in,
+// The Lofimail account, on the Lofimail server (https://mailchat.terraz.org): sign up, sign in,
 // and keep the server's copy of each mailbox (its address, server and password) up to date,
 // so the server can fetch the mail when this Mac is off. Mail itself is still read here
 // directly from each mailbox. The sign-in token stays in this Mac's keychain.
@@ -101,7 +101,7 @@ fn call(req: ureq::Request, body: Option<Value>) -> Result<Value, (u16, String)>
             let msg = json(r).and_then(|v| v["error"].as_str().map(str::to_string)).unwrap_or_else(|| format!("server error {code}"));
             Err((code, msg))
         }
-        Err(e) => Err((0, format!("Couldn't reach the MailChat server: {e}"))),
+        Err(e) => Err((0, format!("Couldn't reach the Lofimail server: {e}"))),
     }
 }
 

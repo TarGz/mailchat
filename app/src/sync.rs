@@ -24,7 +24,7 @@ pub struct ImapAccount {
     /// Added under every mail sent from this account, after a "-- " line. Empty: none.
     #[serde(default)]
     pub signature: String,
-    /// Which of MailChat's account colours marks this account's mail; None: by its place.
+    /// Which of Lofimail's account colours marks this account's mail; None: by its place.
     #[serde(default)]
     pub color: Option<usize>,
     /// What the signature was made from in Settings → Signatures (its style and fields), so it
@@ -98,7 +98,7 @@ impl Default for Appearance {
 }
 
 /// Read by hand, and never fails: a value this version doesn't know (written by a newer
-/// MailChat on another Mac) takes its default. An error here would make the whole settings
+/// Lofimail on another Mac) takes its default. An error here would make the whole settings
 /// file unreadable, accounts included.
 impl<'de> Deserialize<'de> for Appearance {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -148,7 +148,7 @@ pub struct Config {
     /// The mail row look in dark mode: colours read weaker on a dark background.
     #[serde(default = "RowLook::dark_default")]
     pub rows_dark: RowLook,
-    /// The MailChat account this Mac is signed in to (Settings → Accounts); None: signed out.
+    /// The Lofimail account this Mac is signed in to (Settings → Accounts); None: signed out.
     #[serde(default)]
     pub cloud_email: Option<String>,
 }
@@ -200,7 +200,7 @@ pub struct TodoSettings {
     pub opentodo_url: String,
 }
 
-/// Where settings.json lives: the MailChat folder in iCloud Drive when iCloud Drive is on
+/// Where settings.json lives: the Lofimail folder in iCloud Drive when iCloud Drive is on
 /// (so every Mac signed in to the same iCloud account shares it), otherwise the local
 /// settings folder.
 pub fn config_path() -> Option<PathBuf> {
@@ -277,7 +277,7 @@ pub fn save_config(c: &Config) -> Result<(), String> {
     Ok(())
 }
 
-/// Signed in to MailChat: mailbox passwords come from the MailChat account and stay in
+/// Signed in to Lofimail: mailbox passwords come from the Lofimail account and stay in
 /// memory; this Mac's keychain is not read or written for them.
 static CLOUD_MODE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static MEM_PASSWORDS: std::sync::Mutex<Option<std::collections::HashMap<String, String>>> = std::sync::Mutex::new(None);
@@ -327,7 +327,7 @@ pub fn load_password(email: &str) -> Result<String, PwError> {
     }
 }
 
-/// Rewrite a keychain entry so that MailChat owns it.
+/// Rewrite a keychain entry so that Lofimail owns it.
 ///
 /// An entry remembers which applications may read it, and that list was fixed when the
 /// entry was created — at a time when the app was signed ad-hoc, i.e. under an identity
@@ -456,7 +456,7 @@ impl Expect {
     }
 }
 
-/// A change made in MailChat that goes back to the server.
+/// A change made in Lofimail that goes back to the server.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Change {
     Seen(bool),
@@ -494,7 +494,7 @@ pub enum SyncEvent {
     DraftSaved { id: usize, result: Result<(String, Option<u32>), String> },
     /// One message downloaded again in full, for the message with this id here.
     Source { id: usize, result: Result<Fetched, String> },
-    /// The MailChat account: signed in, or mailboxes given to the server.
+    /// The Lofimail account: signed in, or mailboxes given to the server.
     Cloud(crate::cloud::CloudEvent),
 }
 

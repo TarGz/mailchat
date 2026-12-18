@@ -1,4 +1,4 @@
-// The database: MailChat accounts, their sign-in tokens, their mailboxes and the mail fetched.
+// The database: Lofimail accounts, their sign-in tokens, their mailboxes and the mail fetched.
 use rusqlite::Connection;
 use std::path::Path;
 

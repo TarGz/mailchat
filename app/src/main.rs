@@ -1,4 +1,4 @@
-// MailChat: a small native mail client. IMAP accounts, local sorting, no cloud.
+// Lofimail: a small native mail client. IMAP accounts, local sorting, no cloud.
 // Rules follow MECHANICS.md; the look follows the person's screenshots of the original.
 mod icons;
 mod cache;
@@ -280,7 +280,7 @@ struct App {
     sync_started: bool,
     settings_page: SettingsPage,
     add_form: Option<AddForm>,
-    /// Settings → Accounts → MailChat account: the sign-in token (from the keychain), and the
+    /// Settings → Accounts → Lofimail account: the sign-in token (from the keychain), and the
     /// sign-in form while signed out.
     cloud_token: Option<String>,
     cloud_form: settings::CloudForm,
@@ -437,7 +437,7 @@ impl App {
             }
             eprintln!("[mailchat] {} messages read from the local cache", msgs.len());
         }
-        // Signed in to MailChat: the mailbox passwords come from the account, not the keychain.
+        // Signed in to Lofimail: the mailbox passwords come from the account, not the keychain.
         let cloud_token = if shot_path.is_none() { cfg.cloud_email.as_deref().and_then(cloud::load_token) } else { None };
         sync::set_cloud_mode(cloud_token.is_some());
         // Once per Mac, and only when there is something to read: take ownership of the
@@ -711,7 +711,7 @@ impl App {
     fn move_to(&mut self, id: usize, folder: Folder, t: f64) {
         if let Some(snap) = self.snapshot(id) {
             if folder == Folder::Archive && snap.1.found.is_some() && snap.1.folder != Folder::Inbox {
-                self.toast(t, "This search result can't be archived from MailChat", None);
+                self.toast(t, "This search result can't be archived from Lofimail", None);
                 return;
             }
             self.msgs[snap.0].folder = folder;
@@ -4544,7 +4544,7 @@ fn set_window_buttons(alpha: f32) {
     let Some(mtm) = objc2::MainThreadMarker::new() else { return };
     let app = NSApplication::sharedApplication(mtm);
     for w in app.windows().iter() {
-        if w.title().to_string() != "MailChat" {
+        if w.title().to_string() != "Lofimail" {
             continue;
         }
         for b in [NSWindowButton::CloseButton, NSWindowButton::MiniaturizeButton, NSWindowButton::ZoomButton] {
@@ -4565,7 +4565,7 @@ fn main() -> eframe::Result<()> {
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size([1360.0, 860.0])
         .with_min_inner_size([980.0, 600.0])
-        .with_title("MailChat");
+        .with_title("Lofimail");
     // Inside the .app the Dock shows the bundle icon, which follows light and dark
     // (Assets.car, built in release.yml). An icon set here would replace it with one
     // fixed picture; no icon makes eframe set the egui logo; an EMPTY one makes

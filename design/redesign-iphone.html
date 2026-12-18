@@ -1,0 +1,238 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Lofimail — iPhone redesign</title>
+<style>
+  :root{--paper:#F5F4F0;--card:#fff;--ink:#1D1D1F;--ink2:#55555A;--muted:#8A8A8E;--faint:#E8E7E3;--soft:#EFEEEA;--rust:#B05238;--rustBg:#FBEAE5;--pill:#1C1C1E;--green:#2E7D4F;--greenBg:#E3F2E8;--blue:#3455D8;--blueBg:#E6EBFB;--red:#C83A2E;--redBg:#FBE4E1;--sh:0 2px 14px rgba(0,0,0,.07)}
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{font-family:-apple-system,"SF Pro Text","SF Pro",system-ui,sans-serif;background:#E4E3DF;color:var(--ink);padding:40px;-webkit-font-smoothing:antialiased}
+  h1{font-size:28px;margin-bottom:6px}
+  .lead{color:var(--ink2);font-size:15px;margin-bottom:36px;max-width:820px;line-height:1.5}
+  .grid{display:flex;flex-wrap:wrap;gap:56px 48px}
+  .cell h2{font-size:17px;margin-bottom:6px}
+  .cell p{font-size:13px;color:var(--ink2);margin-bottom:12px;max-width:390px;line-height:1.4;min-height:36px}
+  .phone{width:390px;height:844px;background:var(--paper);border-radius:44px;position:relative;overflow:hidden;padding:54px 16px 0;display:flex;flex-direction:column;gap:14px;box-shadow:0 20px 60px rgba(0,0,0,.12)}
+  .row{display:flex;align-items:center;gap:10px}
+  .col{display:flex;flex-direction:column}
+  .grow{flex:1;min-width:0}
+  .ell{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .muted{color:var(--muted)}
+  .round{width:44px;height:44px;border-radius:50%;background:var(--card);box-shadow:var(--sh);display:grid;place-items:center;flex:none}
+  .round.dark{background:var(--pill);color:#fff;box-shadow:none}
+  .round.sm{width:24px;height:24px;background:var(--faint);box-shadow:none}
+  .round.flat{background:var(--soft);box-shadow:none}
+  svg.i{width:20px;height:20px;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none}
+  .card{background:var(--card);border-radius:22px;box-shadow:var(--sh);overflow:hidden}
+  .pill{height:48px;border-radius:24px;padding:0 20px;display:flex;align-items:center;justify-content:center;gap:8px;font-weight:600;font-size:15.5px;background:var(--pill);color:#fff;flex:none}
+  .pill.light{background:var(--card);color:var(--ink);box-shadow:var(--sh)}
+  .title{font-size:28px;font-weight:700}
+  .av{border-radius:50%;display:grid;place-items:center;color:#fff;font-weight:600;flex:none}
+  /* mail row */
+  .mrow{display:flex;align-items:center;gap:12px;padding:12px 16px 12px 10px}
+  .dot{width:8px;height:8px;border-radius:50%;background:var(--blue);flex:none}
+  .dot.off{background:transparent}
+  .mrow .who{font-size:15.5px;font-weight:600}
+  .mrow .sub{font-size:15px;font-weight:500}
+  .mrow .pre{font-size:14px;color:var(--muted)}
+  .mrow.read .who{font-weight:400;color:var(--muted)} .mrow.read .sub{font-weight:400}
+  .time{font-size:13px;color:var(--muted);flex:none}
+  .chip{font-size:12.5px;font-weight:600;padding:4px 10px;border-radius:8px;flex:none}
+  /* bars */
+  .bottom{position:absolute;left:16px;right:16px;bottom:34px;display:flex;gap:10px;align-items:center;z-index:5}
+  .actions{display:flex;background:var(--card);border-radius:28px;box-shadow:var(--sh);padding:0 6px;height:56px;align-items:center}
+  .actions b{width:48px;height:56px;display:grid;place-items:center}
+  .actions b.on{background:var(--pill);color:#fff;border-radius:22px;height:44px;width:44px;margin:0 2px}
+  .tabbar{position:absolute;left:16px;right:16px;bottom:34px;height:60px;background:var(--card);border-radius:30px;box-shadow:var(--sh);display:flex;align-items:center;justify-content:space-between;padding:0 6px}
+  .tabbar .sel{background:var(--pill);color:#fff;height:48px;border-radius:24px;padding:0 14px;display:flex;align-items:center;gap:6px;font-weight:600;font-size:14.5px}
+  .tabbar .sel em{font-style:normal;background:#fff;color:var(--pill);font-size:11.5px;padding:1px 6px;border-radius:10px}
+  .tabbar b{width:52px;display:grid;place-items:center}
+  /* overlays */
+  .dim{position:absolute;inset:0;background:rgba(0,0,0,.28);z-index:3}
+  .sheet{position:absolute;left:0;right:0;bottom:0;background:var(--card);border-radius:28px 28px 0 0;padding:10px 12px 34px;z-index:4}
+  .grab{width:36px;height:5px;border-radius:3px;background:var(--faint);margin:0 auto 8px}
+  .sheet h3{text-align:center;font-size:17px;font-weight:600;margin-bottom:6px}
+  .menu{position:absolute;background:var(--card);border-radius:18px;box-shadow:0 10px 30px rgba(0,0,0,.14);padding:6px 0;z-index:4}
+  .lrow{display:flex;align-items:center;gap:12px;padding:0 16px;height:46px;font-size:16px}
+  .lrow .v{color:var(--muted);font-size:15px}
+  .lrow.red{color:var(--red)}
+  .hr{height:1px;background:var(--faint);margin:4px 0}
+  .hr.in{margin-left:48px}
+  .toggle{width:50px;height:30px;border-radius:15px;background:var(--faint);position:relative;flex:none}
+  .toggle::after{content:"";position:absolute;left:2px;top:2px;width:26px;height:26px;border-radius:50%;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.15)}
+  .toggle.on{background:var(--green)} .toggle.on::after{left:22px}
+  /* mailbox menu (as on the Mac) */
+  .mb{display:flex;align-items:center;gap:12px;height:52px;padding:0 14px 0 10px;border-radius:18px;font-size:16.5px;color:var(--ink2)}
+  .mb.on{background:var(--soft);color:var(--ink);font-weight:600}
+  .mb .bub{width:36px;height:36px;border-radius:50%;background:var(--soft);display:grid;place-items:center;color:var(--ink)}
+  .mb.on .bub{background:#fff}
+  .mb .n{margin-left:auto;color:var(--rust);font-weight:500}
+  .mb .rd{width:6px;height:6px;border-radius:50%;background:var(--rust)}
+  .icons4{display:flex;justify-content:space-between;padding:12px 34px}
+  .icons4 svg{width:22px;height:22px}
+  /* misc */
+  .seg{display:flex;background:var(--faint);border-radius:16px;padding:3px}
+  .seg span{padding:5px 12px;border-radius:13px;font-size:13px;color:var(--muted)}
+  .seg span.on{background:#fff;color:var(--ink);font-weight:600}
+  .att{display:flex;align-items:center;gap:10px;background:var(--soft);border-radius:14px;padding:10px 12px}
+  .field{display:flex;align-items:center;gap:10px;height:50px;padding:0 16px;font-size:15.5px;border-bottom:1px solid var(--faint)}
+  .field .l{color:var(--muted);font-size:15px}
+  .tok{background:var(--blueBg);color:var(--blue);font-weight:500;font-size:14px;padding:5px 8px 5px 10px;border-radius:14px;display:inline-flex;gap:6px;align-items:center}
+  .search{flex:1;height:44px;border-radius:22px;background:var(--card);box-shadow:var(--sh);display:flex;align-items:center;gap:10px;padding:0 14px 0 16px;font-size:16px}
+  .cap{font-size:12.5px;font-weight:600;color:var(--muted);letter-spacing:.02em}
+  .bubble{max-width:278px;padding:10px 14px;border-radius:20px;background:var(--card);box-shadow:var(--sh);font-size:15.5px;line-height:1.35}
+  .bubble.me{background:var(--pill);color:#fff;box-shadow:none;margin-left:auto}
+  .bubble small{display:flex;gap:10px;font-size:12px;color:var(--muted);margin-top:6px}
+  .bubble.me small{color:#B8B8BC}
+  .bubble small b{font-weight:600}
+  .body{padding:20px;font-size:15.5px;line-height:1.45;display:flex;flex-direction:column;gap:16px}
+  .stat{flex:1;text-align:center;padding:12px 0}
+  .stat b{font-size:20px;display:block}
+</style>
+</head>
+<body>
+<h1>Lofimail — iPhone redesign</h1>
+<p class="lead">Everything the iPhone app does today, plus what only the Mac had. Few buttons on screen; the rest behind the title (mailboxes and folders), the “…” on the home (list tools) and the “…” in the reader (actions on the mail).</p>
+<div class="grid" id="grid"></div>
+
+<script>
+const P = {
+  search:'<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>',
+  compose:'<path d="M12 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-6"/><path d="M18.4 2.6a2 2 0 0 1 3 3L12 15l-4 1 1-4z"/>',
+  chevL:'<path d="m15 18-6-6 6-6"/>', chevR:'<path d="m9 18 6-6-6-6"/>', chevD:'<path d="m6 9 6 6 6-6"/>', chevU:'<path d="m18 15-6-6-6 6"/>',
+  archive:'<rect x="3" y="4" width="18" height="5" rx="1"/><path d="M5 9v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9M10 13h4"/>',
+  spamBox:'<rect x="3" y="4" width="18" height="5" rx="1"/><path d="M5 9v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9M10 12l4 4M14 12l-4 4"/>',
+  star:'<path d="M12 3l2.9 5.9 6.5.9-4.7 4.6 1.1 6.5L12 17.8 6.2 20.9l1.1-6.5L2.6 9.8l6.5-.9z"/>',
+  reply:'<path d="M9 17l-5-5 5-5"/><path d="M20 18v-2a4 4 0 0 0-4-4H4"/>',
+  replyAll:'<path d="M7 17l-5-5 5-5M12 17l-5-5 5-5"/><path d="M22 18v-2a4 4 0 0 0-4-4H7"/>',
+  forward:'<path d="M15 17l5-5-5-5"/><path d="M4 18v-2a4 4 0 0 1 4-4h12"/>',
+  more:'<path d="M5 12h.01M12 12h.01M19 12h.01" stroke-width="3"/>',
+  clock:'<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  trash:'<path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/>',
+  spam:'<path d="M7.9 2h8.2L22 7.9v8.2L16.1 22H7.9L2 16.1V7.9z"/><path d="m15 9-6 6M9 9l6 6"/>',
+  clip:'<path d="m21 11-8.5 8.5a5 5 0 0 1-7-7L14 4a3.5 3.5 0 0 1 5 5l-8.5 8.5a2 2 0 0 1-3-3L15 7"/>',
+  gear:'<path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/>',
+  inbox:'<path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.5 5h13L22 12v6a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-6z"/>',
+  send:'<path d="M22 2 11 13M22 2l-7 20-4-9-9-4z"/>',
+  file:'<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/>',
+  check:'<path d="M20 6 9 17l-5-5"/>', user:'<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
+  bag:'<path d="M6 7h12l1 14H5z"/><path d="M9 7a3 3 0 0 1 6 0"/>',
+  block:'<circle cx="12" cy="12" r="9"/><path d="m5.6 5.6 12.8 12.8"/>',
+  todo:'<rect x="3" y="3" width="18" height="18" rx="4"/><path d="m8 12 3 3 5-6"/>',
+  mail:'<rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-10 6L2 7"/>',
+  code:'<path d="m16 18 6-6-6-6M8 6l-6 6 6 6"/>', down:'<path d="M12 3v12M7 10l5 5 5-5M5 21h14"/>',
+  cal:'<rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/>',
+  x:'<path d="M18 6 6 18M6 6l12 12"/>', plus:'<path d="M12 5v14M5 12h14"/>',
+  refresh:'<path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/>',
+  globe:'<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>',
+  pin:'<path d="M12 21s-7-6.5-7-12a7 7 0 0 1 14 0c0 5.5-7 12-7 12z"/><circle cx="12" cy="9" r="2.5"/>',
+  bold:'<path d="M7 5h6a3.5 3.5 0 0 1 0 7H7zM7 12h7a3.5 3.5 0 0 1 0 7H7z"/>',
+  link:'<path d="M10 13a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-1 1M14 11a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l1-1"/>',
+  tag:'<path d="M3 12V4a1 1 0 0 1 1-1h8l9 9-9 9z"/><circle cx="8" cy="8" r="1.5"/>',
+};
+const ic = (n, s = 20, style = '') => `<svg class="i" viewBox="0 0 24 24" style="width:${s}px;height:${s}px;${style}">${P[n]}</svg>`;
+const av = (t, s, c) => `<div class="av" style="width:${s}px;height:${s}px;background:${c};font-size:${Math.round(s * .38)}px">${t}</div>`;
+const CAT = { People: ['var(--rust)', 'var(--rustBg)'], Orders: ['var(--green)', 'var(--greenBg)'], Others: ['var(--blue)', 'var(--blueBg)'] };
+const chip = c => `<span class="chip" style="color:${CAT[c][0]};background:${CAT[c][1]}">${c}</span>`;
+const M = [
+  { who: 'Sophie Martin', ini: 'SM', c: '#B05238', sub: 'Re: Planning atelier jeudi', pre: 'Parfait pour jeudi 14h, je réserve la salle du haut.', t: '10:42', u: 1 },
+  { who: 'Amazon', ini: 'A', c: '#D9822B', sub: 'Votre commande a été expédiée', pre: 'Livraison prévue demain avant 13h.', t: '09:15', u: 1 },
+  { who: 'Thomas Leroy', ini: 'TL', c: '#3455D8', sub: 'Devis impression A2', pre: 'Voici le devis pour les 12 tirages sur papier coton.', t: '08:03', u: 1 },
+];
+const mrow = m => `<div class="mrow ${m.u ? '' : 'read'}"><span class="dot ${m.u ? '' : 'off'}"></span>${av(m.ini, 40, m.c)}<div class="col grow" style="gap:2px"><div class="row" style="gap:8px"><span class="who grow ell">${m.who}</span><span class="time">${m.t}</span></div><span class="sub ell">${m.sub}</span><span class="pre ell">${m.pre}</span></div></div>`;
+const lrow = (icon, label, v = '', o = {}) => `<div class="lrow ${o.red ? 'red' : ''}">${icon ? ic(icon) : ''}<span class="grow ell">${label}</span>${v ? `<span class="v">${v}</span>` : ''}${o.toggle !== undefined ? `<span class="toggle ${o.toggle ? 'on' : ''}"></span>` : ''}${o.chev ? ic('chevR', 16, 'color:var(--muted)') : ''}</div>`;
+
+// ---------- building blocks
+const homeHeader = (moreOn = false) => `<div class="row"><div class="col grow"><div class="row" style="gap:8px"><span class="title">All Inboxes</span><span class="round sm">${ic('chevD', 13)}</span></div><span class="muted" style="font-size:13px">3 unread · Synced 10:44</span></div><span class="round">${ic('search')}</span><span class="round ${moreOn ? 'dark' : ''}">${ic('more')}</span><span class="round dark">${ic('compose')}</span></div>`;
+const home = (moreOn) => `${homeHeader(moreOn)}<div class="card" style="padding:4px 0">${M.map(mrow).join('')}</div><div class="card row" style="padding:16px;gap:10px">${ic('check', 18, 'color:var(--green)')}<b style="font-size:15.5px">Already read</b><span class="muted grow ell" style="font-size:14px">Figma and others · 3</span>${ic('chevD', 16, 'color:var(--muted)')}</div>
+<div class="tabbar"><span class="sel">${ic('clock', 18)}Today<em>3</em></span><b>${ic('user')}</b><b>${ic('bag')}</b><b>${ic('file')}</b><b>${ic('star')}</b></div>`;
+const seg = `<div class="seg"><span class="on">HTML</span><span>Text</span></div>`;
+const readerTop = `<div class="row">${'<span class="round">' + ic('chevL') + '</span>'}<span class="grow"></span>${seg}</div>`;
+const sender = (n, sub, ini, c, cat) => `<div class="row" style="gap:12px">${av(ini, 44, c)}<div class="col grow"><b style="font-size:16px">${n} ›</b><span class="muted" style="font-size:13px">${sub}</span></div>${cat ? chip(cat) : ''}</div>`;
+const bar = (moreOn = false) => `<div class="bottom"><div class="actions"><b>${ic('archive', 21)}</b><b>${ic('star', 21)}</b><b>${ic('clock', 21)}</b><b class="${moreOn ? 'on' : ''}">${ic('more', 21)}</b></div><div class="pill grow" style="height:56px;border-radius:28px">${ic('reply', 18)}Reply</div></div>`;
+const reader = (moreOn) => `${readerTop}${sender('Thomas Leroy', 'to me · 08:03', 'TL', '#3455D8', 'People')}<div style="font-size:24px;font-weight:700">Devis impression A2</div><div class="card body"><div>Bonjour Julien,<br><br>Voici le devis pour les 12 tirages sur papier coton 310 g, format A2. Livraison possible sous 10 jours.<br><br>Bonne journée,<br>Thomas</div><div class="att">${ic('file', 20, 'color:var(--rust)')}<div class="col grow"><b style="font-size:14.5px">devis-A2.pdf</b><span class="muted" style="font-size:12.5px">240 KB</span></div>${ic('down', 18)}</div></div><div class="muted" style="position:absolute;bottom:${34 + 56 + 12}px;left:0;right:0;text-align:center;font-size:13px">Next · Figma</div>${bar(moreOn)}`;
+const composeTop = `<div class="row"><span style="font-size:16px">Cancel</span><span class="grow" style="text-align:center;font-weight:600;font-size:17px">New Message</span><span class="round dark">${ic('send')}</span></div>`;
+const compose = `${composeTop}<div class="card"><div class="field"><span class="l">From</span><span class="grow">julien@terraz.org</span>${ic('chevD', 14, 'color:var(--muted)')}</div><div class="field"><span class="l">To</span><span class="grow"><span class="tok">Sophie Martin ${ic('x', 12)}</span></span><span class="muted" style="font-size:14px;font-weight:500">Cc Bcc</span></div><div class="field"><span class="l">Subject</span><span class="grow">Planning atelier</span></div><div class="body" style="gap:14px"><div>Bonjour Sophie,<br><br>Je t'envoie le planning de jeudi en pièce jointe.<br><br>Julien</div><div class="muted" style="font-size:13.5px">Julien Terraz — Creative Technologist</div><div class="att" style="align-self:flex-start;padding:8px 10px 8px 12px;border-radius:12px;gap:8px">${ic('file', 16, 'color:var(--rust)')}<span style="font-size:13.5px;font-weight:500">planning.pdf · 88 KB</span>${ic('x', 12, 'color:var(--muted)')}</div></div></div>
+<div class="bottom" style="justify-content:flex-start"><div class="pill light">${ic('clip', 18)}Attach</div><span class="round" style="width:48px;height:48px">${ic('bold')}</span><span class="round" style="width:48px;height:48px">${ic('link')}</span></div>`;
+
+// ---------- screens
+const S = [];
+const add = (title, note, html) => S.push({ title, note, html });
+
+add('1 · Home', 'Two buttons on top plus “…”. Tabs at the bottom. Read mail folded under “Already read”.', home(false));
+
+add('2 · Tap on the title', 'Same menu as the Mac app today: folders, the four small folder icons (Trash, Archive, Spam, Snoozed), accounts with a dot when they have unread mail. The gear opens Settings.',
+  home(false) + `<div class="dim"></div><div class="sheet"><div class="grab"></div>
+  <div class="mb on"><span class="bub">${ic('inbox', 17)}</span>All Inboxes<span class="n">3 new</span></div>
+  <div class="mb"><span class="bub">${ic('send', 17)}</span>Sent</div>
+  <div class="mb"><span class="bub">${ic('star', 17)}</span>Starred</div>
+  <div class="mb"><span class="bub">${ic('compose', 17)}</span>Drafts<span class="n">2</span></div>
+  <div class="icons4">${ic('trash')}${ic('archive')}${ic('spamBox')}${ic('clock')}</div><div class="hr"></div>
+  <div class="mb"><span class="bub">${ic('mail', 17)}</span>julien@terraz.org<span class="rd"></span></div>
+  <div class="mb"><span class="bub">${ic('mail', 17)}</span>studio@targz.fr<span class="rd"></span></div><div class="hr"></div>
+  <div class="lrow muted" style="padding:0 20px">${ic('plus', 17)}<span class="grow">Add Account</span>${ic('gear', 20)}</div></div>`);
+
+add('3 · Reader', 'HTML / Text switch on top. Tap the sender’s name for their page. Bottom: Archive, Star, Snooze, “…”, Reply.', reader(false));
+
+add('4 · “…” in the reader', 'Opened by the “…” in the bottom bar (shown pressed). Everything that is not one of the four everyday actions.',
+  reader(true) + `<div class="dim"></div><div class="bottom" style="z-index:6;pointer-events:none">${bar(true).replace('<div class="bottom">', '').replace(/<\/div>$/, '')}</div>
+  <div class="menu" style="left:20px;bottom:${34 + 56 + 12}px;width:260px">${lrow('replyAll', 'Reply All')}${lrow('forward', 'Forward')}${lrow('mail', 'Mark as Unread')}${lrow('todo', 'Add to Todo')}${lrow('code', 'Show Original')}${lrow('globe', 'Open in Browser')}<div class="hr"></div>${lrow('spam', 'Move to Spam')}${lrow('block', 'Block Sender')}${lrow('trash', 'Delete', '', { red: 1 })}</div>`);
+
+add('5 · Snooze', 'The clock in the bottom bar. The sheet is just as tall as its choices.',
+  reader(false) + `<div class="dim"></div><div class="sheet" style="padding-bottom:34px"><div class="grab"></div><h3>Snooze until</h3>
+  ${lrow('clock', 'Later today', '18:00')}${lrow('clock', 'Tomorrow morning', 'Fri 08:00')}${lrow('clock', 'Tomorrow evening', 'Fri 18:00')}${lrow('clock', 'Next week', 'Mon 08:00')}<div class="hr" style="margin:4px 16px"></div>${lrow('cal', 'Choose a date…', '', { chev: 1 })}</div>`);
+
+add('6 · Conversation', 'Mails with one person as chat. “Original” under each bubble opens the full mail.',
+  `<div class="row" style="gap:12px"><span class="round">${ic('chevL')}</span>${av('SM', 36, '#B05238')}<div class="col grow"><b style="font-size:16px">Sophie Martin ›</b><span class="muted" style="font-size:13px">Planning atelier · 4 messages</span></div><span class="round">${ic('more')}</span></div>
+  <div class="bubble">Salut Julien, on peut caler l’atelier jeudi ?<small>Tue 09:12 <b>Original</b></small></div>
+  <div class="bubble me">Oui, jeudi 14h ça me va.<small>Tue 10:03 <b>Original</b></small></div>
+  <div class="bubble">Top. Je préviens Thomas pour les tirages.<small>Tue 10:20 <b>Original</b></small></div>
+  <div class="bubble">Parfait pour jeudi 14h, je réserve la salle du haut.<small>10:42 <b>Original</b></small></div>
+  <div class="bottom"><div class="search" style="height:52px;border-radius:26px;color:var(--muted)">Write your reply</div><span class="round dark" style="width:52px;height:52px">${ic('send')}</span></div>`);
+
+add('7 · Compose', 'Cc and Bcc stay hidden until tapped. Attach, bold and link at the bottom. Drafts are saved on Cancel.', compose);
+
+add('8 · Search', 'Searches every mailbox and folder.',
+  `<div class="row"><span class="round">${ic('chevL')}</span><div class="search">${ic('search', 18, 'color:var(--muted)')}<span class="grow">devis</span>${ic('x', 14, 'color:var(--muted)')}</div></div><span class="muted" style="font-size:13px">2 results · all mailboxes and folders</span>
+  <div class="card" style="padding:4px 0">${mrow(M[2])}${mrow({ who: 'Imprimerie Lumière', ini: 'IL', c: '#2E7D4F', sub: 'Votre devis n°2291', pre: 'Archive · Tirages fine art 30×40.', t: 'Nov 12', u: 0 })}</div>`);
+
+add('9 · Settings', 'Opened from the gear in the mailbox menu. Reclassify and Blocked Senders come from the Mac.',
+  `<div class="row" style="gap:12px"><span class="round">${ic('chevL')}</span><span class="title">Settings</span></div>
+  <div class="card row" style="padding:14px 16px;gap:12px">${av('JT', 44, '#1C1C1E')}<div class="col grow"><b>Julien Terraz</b><span class="muted" style="font-size:13px">Lofimail account</span></div>${ic('chevR', 16, 'color:var(--muted)')}</div>
+  <div class="card">${lrow('inbox', 'Mailboxes', '2', { chev: 1 })}<div class="hr in"></div>${lrow('compose', 'Signatures', '', { chev: 1 })}<div class="hr in"></div>${lrow('star', 'Appearance', 'Paper', { chev: 1 })}<div class="hr in"></div>${lrow('mail', 'Notifications', 'On', { chev: 1 })}<div class="hr in"></div>${lrow('tag', 'Reclassify All Mail', '', { chev: 1 })}</div>
+  <div class="card">${lrow('block', 'Blocked Senders', '3', { chev: 1 })}</div><div class="card">${lrow('', 'Sign Out', '', { red: 1 })}</div>`);
+
+add('10 · “…” on the home', 'The list tools the iPhone has today, kept: unread only, mark all as read, archive all read mail, refresh.',
+  home(true) + `<div class="dim"></div><div style="position:absolute;top:54px;right:70px;z-index:4"><span class="round dark">${ic('more')}</span></div>
+  <div class="menu" style="right:16px;top:108px;width:272px">${lrow('mail', 'Unread only', '', { toggle: false })}<div class="hr"></div>${lrow('check', 'Mark all as read')}${lrow('archive', 'Archive all read mail')}${lrow('refresh', 'Refresh now')}</div>`);
+
+add('11 · A mail in Spam', 'Opened from the Spam folder. The bar changes: Delete and Not Spam, which moves it back to the inbox.',
+  `${readerTop}<div class="row" style="background:var(--redBg);color:var(--red);border-radius:16px;padding:12px 14px;gap:10px;font-size:14px;font-weight:500">${ic('block', 18)}In Spam. Links and pictures are off.</div>
+  ${sender('WinBig Rewards', 'promo@winbig-rewards.co · 07:12', 'W', '#8A8A8E')}<div style="font-size:24px;font-weight:700">You have been selected!</div><div class="card body">Claim your prize before midnight. Click the link below to confirm your details.</div>
+  <div class="bottom"><span class="round" style="width:56px;height:56px">${ic('trash', 21)}</span><div class="pill grow" style="height:56px;border-radius:28px">${ic('inbox', 18)}Not Spam</div></div>`);
+
+add('12 · An invitation', 'A calendar invitation shows as a card with Accept, Maybe, Decline. The answer goes to the organiser.',
+  `${readerTop}${sender('Claire Dubois', 'to me · 11:05', 'CD', '#8A6BB8')}<div style="font-size:24px;font-weight:700;line-height:1.2">Invitation: Vernissage expo printemps</div>
+  <div class="card" style="padding:18px;display:flex;flex-direction:column;gap:12px"><div class="row" style="gap:14px"><div class="col" style="align-items:center;background:var(--rustBg);color:var(--rust);border-radius:12px;width:54px;padding:6px 0 8px"><b style="font-size:11px">MAR</b><b style="font-size:22px">21</b></div><div class="col grow"><b style="font-size:16px">Vernissage expo printemps</b><span class="muted" style="font-size:13.5px">Fri 21 March · 18:30 – 21:00</span></div></div>
+  <div class="row muted" style="gap:8px;font-size:14px">${ic('pin', 16)}Galerie Nord, 12 rue des Arts, Lyon</div>
+  <div class="row" style="gap:8px">${['Accept', 'Maybe', 'Decline'].map((l, k) => `<div class="pill grow" style="height:40px;font-size:15px;${k ? 'background:var(--soft);color:var(--ink)' : ''}">${l}</div>`).join('')}</div></div>
+  <div class="card body">Salut Julien, on fête l'ouverture vendredi. Tes tirages sont accrochés dans la grande salle !</div>${bar(false)}`);
+
+add('13 · Tap on a sender', 'Who they are, how much you write to each other, and all their mail. Write or Block from here.',
+  `<div class="row"><span class="round">${ic('chevL')}</span></div><div class="col" style="align-items:center;gap:6px">${av('TL', 72, '#3455D8')}<b style="font-size:24px">Thomas Leroy</b><span class="muted" style="font-size:14px">thomas@leroy-print.fr</span></div>
+  <div class="row">${[['14', 'from them'], ['6', 'from you'], ['2019', 'since']].map(([n, l]) => `<div class="card stat"><b>${n}</b><span class="muted" style="font-size:12.5px">${l}</span></div>`).join('')}</div>
+  <div class="row"><div class="pill grow" style="height:46px">${ic('compose', 18)}Write</div><div class="pill light grow" style="height:46px">${ic('block', 18)}Block</div></div>
+  <span class="cap">MESSAGES FROM THEM</span><div class="card" style="padding:4px 0">${[M[2], { ...M[2], sub: 'Épreuves couleur', pre: 'Les épreuves sont prêtes à l’atelier.', t: 'Feb 28', u: 0 }, { ...M[2], sub: 'Facture n°1182', pre: 'Merci pour votre commande.', t: 'Jan 14', u: 0 }].map(mrow).join('')}</div>`);
+
+add('14 · Typing a name', 'In To, Cc or Bcc: people you have had mail from.',
+  compose.replace('Sophie Martin ' + ic('x', 12), 'Sophie Martin ' + ic('x', 12) + '</span> <span style="font-size:15.5px">Thom') + `<div class="menu" style="left:32px;top:214px;width:326px">${[['Thomas Leroy', 'thomas@leroy-print.fr', 'TL', '#3455D8'], ['Thomas Bernard', 't.bernard@gmail.com', 'TB', '#2E7D4F']].map(([n, e, i, c]) => `<div class="row" style="gap:12px;padding:8px 14px">${av(i, 34, c)}<div class="col"><b style="font-size:15.5px">${n}</b><span class="muted" style="font-size:13px">${e}</span></div></div>`).join('')}</div>`);
+
+add('15 · Search or command', 'As on the Mac: typing also finds commands (no AI). Commands first, then mail.',
+  `<div class="row"><span class="round">${ic('chevL')}</span><div class="search">${ic('search', 18, 'color:var(--muted)')}<span class="grow">arch</span></div></div><span class="cap">COMMANDS</span>
+  <div class="card">${lrow('archive', 'Archive current message')}${lrow('tag', 'Reclassify All Mail')}</div><span class="cap">MAILS</span>
+  <div class="card" style="padding:4px 0">${mrow({ ...M[2], pre: 'Archive · Tirages fine art 30×40.' })}</div>`);
+
+document.getElementById('grid').innerHTML = S.map(s => `<div class="cell"><h2>${s.title}</h2><p>${s.note}</p><div class="phone">${s.html}</div></div>`).join('');
+</script>
+</body>
+</html>

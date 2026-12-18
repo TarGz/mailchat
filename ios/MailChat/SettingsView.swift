@@ -55,7 +55,7 @@ struct SettingsView: View {
                             AvatarView(name: session.email ?? "?", size: 52)
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(displayName).font(.system(size: 18, weight: .semibold)).foregroundStyle(pal.ink)
-                                Text("MailChat account · \(session.email ?? "")").font(.system(size: 13.5)).foregroundStyle(pal.muted).lineLimit(1)
+                                Text("Lofimail account · \(session.email ?? "")").font(.system(size: 13.5)).foregroundStyle(pal.muted).lineLimit(1)
                             }
                             Spacer()
                             Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold)).foregroundStyle(pal.muted.opacity(0.6))
@@ -87,7 +87,7 @@ struct SettingsView: View {
                                 .frame(width: 38, height: 38).background(pal.rustBg, in: RoundedRectangle(cornerRadius: 12))
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("New mail notifications").font(.system(size: 16.5)).foregroundStyle(pal.ink)
-                                Text(Push.denied && notify ? "Turned off in iOS Settings → MailChatTerraz" : kindsLabel)
+                                Text(Push.denied && notify ? "Turned off in iOS Settings → Lofimail" : kindsLabel)
                                     .font(.system(size: 13)).foregroundStyle(Push.denied && notify ? pal.red : pal.muted)
                             }
                             Spacer()
@@ -138,12 +138,12 @@ struct SettingsView: View {
         }
     }
 
-    /// "MailChat 0.1.0 (15)": the version, then the build number TestFlight shows.
+    /// "Lofimail 0.1.0 (15)": the version, then the build number TestFlight shows.
     private var appVersion: String {
         let info = Bundle.main.infoDictionary
         let v = info?["CFBundleShortVersionString"] as? String ?? "?"
         let b = info?["CFBundleVersion"] as? String ?? "?"
-        return "MailChat \(v) (\(b))"
+        return "Lofimail \(v) (\(b))"
     }
 
     private var kindsLabel: String {
@@ -168,7 +168,7 @@ struct SettingsView: View {
     }
 }
 
-/// The MailChat account: who signs in, where the mailboxes are kept, Sign Out.
+/// The Lofimail account: who signs in, where the mailboxes are kept, Sign Out.
 struct AccountPage: View {
     @Environment(Session.self) private var session
     @Environment(Store.self) private var store
@@ -176,7 +176,7 @@ struct AccountPage: View {
     @State private var confirm = false
 
     var body: some View {
-        Page(title: "MailChat Account") {
+        Page(title: "Lofimail Account") {
             ScrollView {
                 VStack(spacing: 0) {
                     VStack(spacing: 10) {
@@ -192,7 +192,7 @@ struct AccountPage: View {
                         Hairline(inset: 18)
                         kv("This iPhone", "Connected")
                     }
-                    Note(text: "This is the account you sign in to MailChat with. It keeps your mailboxes, so every device you sign in on gets them. Change its password in MailChat on your Mac.")
+                    Note(text: "This is the account you sign in to Lofimail with. It keeps your mailboxes, so every device you sign in on gets them. Change its password in Lofimail on your Mac.")
                     Group2 {
                         Button { confirm = true } label: {
                             Text("Sign Out").font(.system(size: 16.5, weight: .semibold)).foregroundStyle(pal.red)
@@ -204,7 +204,7 @@ struct AccountPage: View {
                 .padding(.bottom, 40)
             }
         }
-        .confirmationDialog("Sign out of MailChat? Your mail leaves this iPhone. It stays on the server and your Mac.", isPresented: $confirm, titleVisibility: .visible) {
+        .confirmationDialog("Sign out of Lofimail? Your mail leaves this iPhone. It stays on the server and your Mac.", isPresented: $confirm, titleVisibility: .visible) {
             Button("Sign Out", role: .destructive) { Task { await session.signOut() } }
         }
     }
@@ -219,7 +219,7 @@ struct AccountPage: View {
     }
 }
 
-/// The addresses read in MailChat, and how the server fetches them.
+/// The addresses read in Lofimail, and how the server fetches them.
 struct MailboxesPage: View {
     @Environment(Store.self) private var store
     @Environment(\.pal) private var pal
@@ -227,7 +227,7 @@ struct MailboxesPage: View {
     var body: some View {
         Page(title: "Mailboxes") {
             ScrollView {
-                SectionHead(text: "The addresses you read in MailChat")
+                SectionHead(text: "The addresses you read in Lofimail")
                 Group2 {
                     ForEach(Array(store.mailboxes.enumerated()), id: \.element.id) { i, b in
                         if i > 0 { Hairline() }
@@ -253,7 +253,7 @@ struct MailboxesPage: View {
                     .buttonStyle(.plain)
                 }
                 .padding(.top, 14)
-                Note(text: "To change a mailbox's password, use MailChat on your Mac: Settings → Accounts.")
+                Note(text: "To change a mailbox's password, use Lofimail on your Mac: Settings → Accounts.")
             }
         }
     }
@@ -420,7 +420,7 @@ struct AddMailboxPage: View {
                         .disabled(busy || !email.contains("@") || password.isEmpty)
                         .opacity(email.contains("@") && !password.isEmpty ? 1 : 0.4)
                         .padding(.horizontal, 12).padding(.top, 24)
-                    Note(text: "The MailChat server keeps the password encrypted and fetches this mailbox every 3 minutes. Your other devices get it too.")
+                    Note(text: "The Lofimail server keeps the password encrypted and fetches this mailbox every 3 minutes. Your other devices get it too.")
                 }
                 .padding(.bottom, 40)
             }

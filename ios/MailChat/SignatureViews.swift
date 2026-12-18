@@ -29,7 +29,7 @@ struct SignaturesPage: View {
                         .buttonStyle(.plain)
                     }
                 }
-                Note(text: "Kept on this iPhone for now. Your Mac keeps its own until signatures go through your MailChat account.")
+                Note(text: "Kept on this iPhone for now. Your Mac keeps its own until signatures go through your Lofimail account.")
             }
         }
     }

@@ -87,7 +87,7 @@ struct InboxView: View {
             List {
                 if store.mailboxes.isEmpty && !store.loading && store.error == nil {
                     VStack(spacing: 0) {
-                        EmptyState(icon: "tray.and.arrow.down", title: "Add your first mailbox", text: "MailChat reads your mail from it every 3 minutes.")
+                        EmptyState(icon: "tray.and.arrow.down", title: "Add your first mailbox", text: "Lofimail reads your mail from it every 3 minutes.")
                         PillButton(title: "Add a Mailbox", icon: "plus", height: 52) { router.path.append(Route.addMailbox) }
                             .padding(.horizontal, 40)
                     }

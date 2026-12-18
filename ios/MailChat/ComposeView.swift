@@ -141,7 +141,7 @@ struct ComposeView: View {
                 store.toast = Toast(text: "Sent from \(from.email)")
                 dismiss()
             } catch {
-                store.toast = Toast(text: (error as? API.Failure)?.status == 404 ? "Sending isn't on the MailChat server yet" : error.localizedDescription)
+                store.toast = Toast(text: (error as? API.Failure)?.status == 404 ? "Sending isn't on the Lofimail server yet" : error.localizedDescription)
             }
             sending = false
         }

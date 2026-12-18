@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Sign in with a MailChat account, or create one with the invitation code.
+/// Sign in with a Lofimail account, or create one with the invitation code.
 struct SignInView: View {
     @Environment(Session.self) private var session
     @Environment(\.pal) private var pal
@@ -24,8 +24,8 @@ struct SignInView: View {
                         .frame(width: 72, height: 72)
                         .background(LinearGradient(colors: [Color(hex: 0xFFD96A), Color(hex: 0xDF9612)], startPoint: .top, endPoint: .bottom), in: RoundedRectangle(cornerRadius: 22))
                         .shadow(color: Color(hex: 0xDF9612).opacity(0.3), radius: 12, y: 10)
-                    Text("MailChat").font(.system(size: 34, weight: .bold)).foregroundStyle(pal.ink).padding(.top, 20)
-                    Text(creating ? "One account for all your mailboxes. You need an invitation code." : "Sign in with your MailChat account. Your mailboxes come with it.").font(.system(size: 16.5)).foregroundStyle(pal.muted).padding(.top, 8)
+                    Text("Lofimail").font(.system(size: 34, weight: .bold)).foregroundStyle(pal.ink).padding(.top, 20)
+                    Text(creating ? "One account for all your mailboxes. You need an invitation code." : "Sign in with your Lofimail account. Your mailboxes come with it.").font(.system(size: 16.5)).foregroundStyle(pal.muted).padding(.top, 8)
                 }
                 .padding(.top, 50)
 
@@ -37,7 +37,7 @@ struct SignInView: View {
                             .focused($field, equals: .email).submitLabel(.next).onSubmit { field = .password }
                     }
                     box("Password", focused: field == .password) {
-                        SecureField(creating ? "10 characters or more" : "Your MailChat password", text: $password)
+                        SecureField(creating ? "10 characters or more" : "Your Lofimail password", text: $password)
                             .textContentType(creating ? .newPassword : .password).focused($field, equals: .password)
                             .submitLabel(creating ? .next : .go).onSubmit { if creating { field = .invite } else { submit() } }
                     }

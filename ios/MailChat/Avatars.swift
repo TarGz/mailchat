@@ -81,7 +81,7 @@ actor Avatars {
     private static func get(_ url: String, min: CGFloat) async -> UIImage? {
         guard let u = URL(string: url) else { return nil }
         var req = URLRequest(url: u, timeoutInterval: 10)
-        req.setValue("MailChat", forHTTPHeaderField: "User-Agent")
+        req.setValue("Lofimail", forHTTPHeaderField: "User-Agent")
         guard let (data, resp) = try? await URLSession.shared.data(for: req),
               (resp as? HTTPURLResponse)?.statusCode == 200, data.count < 600_000,
               let i = UIImage(data: data), i.size.width * i.scale >= min else { return nil }

@@ -1,10 +1,10 @@
-// MailChat server. Listens on 127.0.0.1 only: Caddy, in front, answers on
+// Lofimail server. Listens on 127.0.0.1 only: Caddy, in front, answers on
 // https://mailchat.terraz.org and passes the requests here.
 //
 // Settings, from the environment:
 //   MAILCHAT_DATA    folder for the database and the key (default ./data)
 //   MAILCHAT_ADDR    where to listen (default 127.0.0.1:8787)
-//   MAILCHAT_INVITE  the code needed to create a MailChat account; unset: no one can sign up
+//   MAILCHAT_INVITE  the code needed to create a Lofimail account; unset: no one can sign up
 //   APNS_*           notifications to the iPhone app: see push.rs
 mod crypto;
 mod db;
@@ -38,7 +38,7 @@ fn internal(e: impl std::fmt::Display) -> (StatusCode, Json<Value>) {
     fail(StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
 }
 
-/// The MailChat account behind the request's "Authorization: Bearer <token>".
+/// The Lofimail account behind the request's "Authorization: Bearer <token>".
 fn user_of(app: &App, h: &HeaderMap) -> Result<i64, (StatusCode, Json<Value>)> {
     let token = h.get("authorization").and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer ")).unwrap_or("");
     let db = app.db.lock().unwrap();
@@ -186,11 +186,11 @@ async fn test_push(State(app): State<App>, h: HeaderMap, Json(b): Json<TestPush>
         db.query_row("SELECT env FROM devices WHERE token = ?1 AND user_id = ?2", rusqlite::params![token, user], |r| r.get(0))
             .map_err(|_| fail(StatusCode::NOT_FOUND, "This iPhone isn't registered on the server yet"))?
     };
-    let alert = push::Alert { title: "MailChat".into(), body: "Test notification: notifications work.".into(), thread: "test".into(), message_id: 0 };
+    let alert = push::Alert { title: "Lofimail".into(), body: "Test notification: notifications work.".into(), thread: "test".into(), message_id: 0 };
     let sent = tokio::task::spawn_blocking(move || push.send(&token, &env, &alert)).await.map_err(internal)?;
     match sent {
         push::Sent::Ok => Ok(Json(json!({ "ok": true }))),
-        push::Sent::Gone => Err(fail(StatusCode::GONE, "Apple says this iPhone no longer takes notifications from MailChat")),
+        push::Sent::Gone => Err(fail(StatusCode::GONE, "Apple says this iPhone no longer takes notifications from Lofimail")),
         push::Sent::Failed(e) => {
             println!("[push] test: {e}");
             Err(fail(StatusCode::BAD_GATEWAY, format!("Apple refused it: {e}")))
@@ -220,7 +220,7 @@ async fn mailboxes(State(app): State<App>, h: HeaderMap) -> Res {
     Ok(Json(json!({ "mailboxes": rows.filter_map(Result::ok).collect::<Vec<_>>() })))
 }
 
-/// Every mailbox of the account with its password, for an app that signs in: the MailChat
+/// Every mailbox of the account with its password, for an app that signs in: the Lofimail
 /// password is then the only one the person keeps.
 async fn credentials(State(app): State<App>, h: HeaderMap) -> Res {
     let user = user_of(&app, &h)?;
@@ -436,6 +436,6 @@ async fn main() {
 
     let addr = std::env::var("MAILCHAT_ADDR").unwrap_or_else(|_| "127.0.0.1:8787".into());
     let listener = tokio::net::TcpListener::bind(&addr).await.unwrap_or_else(|e| panic!("can't listen on {addr}: {e}"));
-    println!("MailChat server on http://{addr} (data in {})", dir.display());
+    println!("Lofimail server on http://{addr} (data in {})", dir.display());
     axum::serve(listener, routes).await.unwrap();
 }

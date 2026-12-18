@@ -1,4 +1,4 @@
-# MailChat for iPhone and iPad. The Xcode project is generated from this file: `xcodegen` in ios/.
+# Lofimail for iPhone and iPad. The Xcode project is generated from this file: `xcodegen` in ios/.
 name: MailChat
 options:
   deploymentTarget:
@@ -16,7 +16,7 @@ targets:
         SWIFT_VERSION: "5.0"
         TARGETED_DEVICE_FAMILY: "1,2"
         GENERATE_INFOPLIST_FILE: YES
-        INFOPLIST_KEY_CFBundleDisplayName: MailChat
+        INFOPLIST_KEY_CFBundleDisplayName: Lofimail
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: UIInterfaceOrientationPortrait
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"

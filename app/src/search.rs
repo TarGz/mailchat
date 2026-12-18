@@ -87,7 +87,7 @@ pub fn start(run: u64, account: ImapAccount, password: String, query: String, tx
         }));
         if ended.is_err() {
             eprintln!("[mailchat] {email}: search stopped on an answer that makes no sense");
-            emit(SearchEvent::Failed { run, email: email.clone(), error: "The server sent an answer MailChat doesn't understand".into() });
+            emit(SearchEvent::Failed { run, email: email.clone(), error: "The server sent an answer Lofimail doesn't understand".into() });
         }
     });
 }
@@ -108,7 +108,7 @@ pub fn fetch(account: ImapAccount, password: String, mailbox: String, uid: u32, 
             }
             got
         }))
-        .unwrap_or_else(|_| Err("The server sent an answer MailChat doesn't understand".into()));
+        .unwrap_or_else(|_| Err("The server sent an answer Lofimail doesn't understand".into()));
         if let Err(e) = &result {
             eprintln!("[mailchat] {}: search result {uid} couldn't be downloaded: {e}", account.email);
         }
@@ -154,7 +154,7 @@ fn trouble(e: &imap::Error) -> String {
         imap::Error::Io(io) if matches!(io.kind(), TimedOut | WouldBlock) => "The server took too long to answer",
         imap::Error::Io(_) | imap::Error::ConnectionLost => "The connection to the server was lost",
         imap::Error::No(_) | imap::Error::Bad(_) => "The server refused the request",
-        _ => "The server sent an answer MailChat doesn't understand",
+        _ => "The server sent an answer Lofimail doesn't understand",
     }
     .into()
 }

@@ -1,6 +1,6 @@
 name: Release
 
-# Push a tag like v0.2.0 to build MailChat for Apple silicon and Intel, join both into one
+# Push a tag like v0.2.0 to build Lofimail for Apple silicon and Intel, join both into one
 # universal app, zip it and attach it to a GitHub Release for that tag.
 on:
   push:
@@ -34,11 +34,11 @@ jobs:
           cargo build --release --target aarch64-apple-darwin
           cargo build --release --target x86_64-apple-darwin
 
-      - name: Make MailChat.app (universal)
+      - name: Make Lofimail.app (universal)
         run: |
-          APP=MailChat.app
+          APP=Lofimail.app
           mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-          lipo -create -output "$APP/Contents/MacOS/MailChat" \
+          lipo -create -output "$APP/Contents/MacOS/Lofimail" \
             app/target/aarch64-apple-darwin/release/mailchat \
             app/target/x86_64-apple-darwin/release/mailchat
           cp app/assets/MailChat.icns "$APP/Contents/Resources/MailChat.icns"
@@ -66,9 +66,9 @@ jobs:
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
           <plist version="1.0">
           <dict>
-            <key>CFBundleName</key><string>MailChat</string>
-            <key>CFBundleDisplayName</key><string>MailChat</string>
-            <key>CFBundleExecutable</key><string>MailChat</string>
+            <key>CFBundleName</key><string>Lofimail</string>
+            <key>CFBundleDisplayName</key><string>Lofimail</string>
+            <key>CFBundleExecutable</key><string>Lofimail</string>
             <key>CFBundleIconFile</key><string>MailChat</string>
             <key>CFBundleIconName</key><string>AppIcon</string>
             <key>CFBundleIdentifier</key><string>org.terraz.mailchat</string>
@@ -77,23 +77,23 @@ jobs:
             <key>CFBundleVersion</key><string>${VERSION}</string>
             <key>LSMinimumSystemVersion</key><string>11.0</string>
             <key>NSHighResolutionCapable</key><true/>
-            <key>NSAppleEventsUsageDescription</key><string>MailChat adds the mail you choose to Reminders.</string>
+            <key>NSAppleEventsUsageDescription</key><string>Lofimail adds the mail you choose to Reminders.</string>
           </dict>
           </plist>
           PLIST
           # Ad-hoc seal (not a Developer ID signature): Apple silicon refuses to run a bundle without one.
           codesign --force --deep --sign - "$APP"
-          ditto -c -k --keepParent "$APP" "MailChat-${VERSION}-macos-universal.zip"
+          ditto -c -k --keepParent "$APP" "Lofimail-${VERSION}-macos-universal.zip"
 
       - uses: softprops/action-gh-release@v2
         with:
-          files: MailChat-*-macos-universal.zip
+          files: Lofimail-*-macos-universal.zip
           body: |
-            MailChat ${{ env.VERSION }} for Mac (Apple silicon and Intel).
+            Lofimail ${{ env.VERSION }} for Mac (Apple silicon and Intel).
 
             **First launch:** this build isn't signed with an Apple Developer ID, so macOS blocks it the first time.
-            1. Unzip, move **MailChat.app** to Applications.
-            2. Right-click (or Control-click) MailChat.app → **Open** → **Open**.
-            3. If macOS only offers *Done* / *Move to Trash*: open **System Settings → Privacy & Security**, scroll down to the message about MailChat and click **Open Anyway**.
+            1. Unzip, move **Lofimail.app** to Applications.
+            2. Right-click (or Control-click) Lofimail.app → **Open** → **Open**.
+            3. If macOS only offers *Done* / *Move to Trash*: open **System Settings → Privacy & Security**, scroll down to the message about Lofimail and click **Open Anyway**.
 
             After that it opens normally. Settings are shared between your Macs through iCloud Drive (MailChat/settings.json).

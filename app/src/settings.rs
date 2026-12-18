@@ -16,7 +16,7 @@ pub enum SettingsPage {
     Todo,
 }
 
-/// Settings → Accounts → MailChat account, while signed out: the sign-in form.
+/// Settings → Accounts → Lofimail account, while signed out: the sign-in form.
 #[derive(Default)]
 pub struct CloudForm {
     pub email: String,
@@ -609,7 +609,7 @@ impl App {
                 if let Err(e) = self.save_cfg() {
                     self.toast(t, format!("Not saved: {e}"), None);
                 }
-                self.toast(t, format!("Signed in to MailChat as {email}"), None);
+                self.toast(t, format!("Signed in to Lofimail as {email}"), None);
                 // This Mac's mailboxes go to the account first; then the account's come back.
                 let all: Vec<usize> = (0..self.cfg.accounts.len()).collect();
                 self.cloud_push(&all, ctx);
@@ -649,7 +649,7 @@ impl App {
                     if let Err(e) = self.save_cfg() {
                         self.toast(t, format!("Not saved: {e}"), None);
                     }
-                    self.toast(t, format!("{} mailbox(es) added from your MailChat account", fresh.len()), None);
+                    self.toast(t, format!("{} mailbox(es) added from your Lofimail account", fresh.len()), None);
                 }
                 let first = !self.cloud_creds_ready;
                 self.cloud_creds_ready = true;
@@ -667,7 +667,7 @@ impl App {
                 // No answer from the server: this Mac's keychain, as before signing in.
                 sync::set_cloud_mode(false);
                 self.cloud_creds_ready = true;
-                self.toast(t, format!("Couldn't get your mailboxes from MailChat ({e}): using this Mac's keychain"), None);
+                self.toast(t, format!("Couldn't get your mailboxes from Lofimail ({e}): using this Mac's keychain"), None);
             }
             CloudEvent::Expired => {
                 sync::set_cloud_mode(false);
@@ -677,7 +677,7 @@ impl App {
                 }
                 self.cloud_token = None;
                 let _ = self.save_cfg();
-                self.toast(t, "Signed out of MailChat: sign in again", None);
+                self.toast(t, "Signed out of Lofimail: sign in again", None);
             }
             CloudEvent::Pushed { saved, failed } => {
                 self.cloud_pushing = false;
@@ -694,20 +694,20 @@ impl App {
                     }
                     crate::cloud::status(token, self.sync_tx.clone(), ctx.clone());
                 }
-                eprintln!("[mailchat] MailChat server: {} mailbox(es) saved, {} failed", saved.len(), failed.len());
+                eprintln!("[mailchat] Lofimail server: {} mailbox(es) saved, {} failed", saved.len(), failed.len());
                 for (email, e) in &failed {
-                    eprintln!("[mailchat] MailChat server refused {email}: {e}");
+                    eprintln!("[mailchat] Lofimail server refused {email}: {e}");
                 }
                 if let Some((email, e)) = failed.first() {
-                    self.toast(t, format!("{email} not saved on the MailChat server: {e}"), None);
+                    self.toast(t, format!("{email} not saved on the Lofimail server: {e}"), None);
                 } else if !saved.is_empty() {
-                    self.toast(t, format!("Saved on the MailChat server: {}", saved.join(", ")), None);
+                    self.toast(t, format!("Saved on the Lofimail server: {}", saved.join(", ")), None);
                 }
             }
         }
     }
 
-    /// Give the MailChat server these mailboxes (by place in the account list), with the
+    /// Give the Lofimail server these mailboxes (by place in the account list), with the
     /// passwords from the keychain. Nothing when signed out.
     pub(super) fn cloud_push(&mut self, which: &[usize], ctx: &egui::Context) {
         let Some(token) = self.cloud_token.clone() else { return };
@@ -722,28 +722,28 @@ impl App {
         }
     }
 
-    /// This mailbox on the MailChat server, in a few words, and whether something is wrong.
+    /// This mailbox on the Lofimail server, in a few words, and whether something is wrong.
     /// None when signed out.
     fn cloud_line(&self, email: &str) -> Option<(String, bool)> {
         self.cloud_token.as_ref()?;
         let key = email.to_lowercase();
         Some(match (self.cloud_refused.get(&key), self.cloud_status.get(&key)) {
-            (Some(e), _) => (format!("MailChat server: not saved · {e}"), true),
+            (Some(e), _) => (format!("Lofimail server: not saved · {e}"), true),
             (None, Some((st, err, at))) => match st.as_str() {
                 "ok" => (match at {
-                    Some(at) => format!("MailChat server: fetched {}", chrono::DateTime::from_timestamp(*at, 0).map(|d| d.with_timezone(&chrono::Local).format("%H:%M").to_string()).unwrap_or_default()),
-                    None => "MailChat server: first fetch on its way".to_string(),
+                    Some(at) => format!("Lofimail server: fetched {}", chrono::DateTime::from_timestamp(*at, 0).map(|d| d.with_timezone(&chrono::Local).format("%H:%M").to_string()).unwrap_or_default()),
+                    None => "Lofimail server: first fetch on its way".to_string(),
                 }, false),
-                "auth_failed" => (format!("MailChat server: password refused · {}", err.clone().unwrap_or_default()), true),
-                _ => (format!("MailChat server: fetching fails · {}", err.clone().unwrap_or_default()), true),
+                "auth_failed" => (format!("Lofimail server: password refused · {}", err.clone().unwrap_or_default()), true),
+                _ => (format!("Lofimail server: fetching fails · {}", err.clone().unwrap_or_default()), true),
             },
-            (None, None) => ("MailChat server: not saved yet".to_string(), true),
+            (None, None) => ("Lofimail server: not saved yet".to_string(), true),
         })
     }
 
     fn cloud_card(&mut self, ui: &mut Ui, ctx: &egui::Context, t: f64) {
         let pal = self.pal();
-        self.section(ui, "MailChat account");
+        self.section(ui, "Lofimail account");
         let signed = self.cloud_token.is_some().then(|| self.cfg.cloud_email.clone().unwrap_or_default());
         let (mut sign_out, mut go, mut create, mut push_all) = (false, false, false, false);
         // Once per visit to the page: ask the server how the mailboxes stand.
@@ -795,9 +795,9 @@ impl App {
             }
             ui.add_space(14.0);
             ui.label(RichText::new(if creating {
-                "Create your MailChat account. Your mailboxes are then kept on the MailChat server, for the iPhone app."
+                "Create your Lofimail account. Your mailboxes are then kept on the Lofimail server, for the iPhone app."
             } else {
-                "Sign in to keep your mailboxes on the MailChat server, for the iPhone app."
+                "Sign in to keep your mailboxes on the Lofimail server, for the iPhone app."
             }).size(13.0).color(pal.muted));
             ui.add_space(14.0);
             let w = 360.0_f32.min(ui.available_width());
@@ -825,7 +825,7 @@ impl App {
                 out
             };
             field(ui, "Email", &mut f.email, "you@example.com", false);
-            let pw = field(ui, "Password", &mut f.password, if creating { "10 characters or more" } else { "Your MailChat password" }, true);
+            let pw = field(ui, "Password", &mut f.password, if creating { "10 characters or more" } else { "Your Lofimail password" }, true);
             let mut last = pw.clone();
             if creating {
                 last = field(ui, "Invitation code", &mut f.invite, "The code you were given", false);
@@ -879,7 +879,7 @@ impl App {
             if let Err(e) = self.save_cfg() {
                 self.toast(t, format!("Not saved: {e}"), None);
             }
-            self.toast(t, "Signed out of MailChat", None);
+            self.toast(t, "Signed out of Lofimail", None);
         }
         if (go || create) && !self.cloud_form.busy {
             let f = &mut self.cloud_form;
@@ -1031,7 +1031,7 @@ impl App {
             ui.add_space(6.0);
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
-                bold(ui, "MailChat", 15.0, pal.ink);
+                bold(ui, "Lofimail", 15.0, pal.ink);
                 ui.label(RichText::new("Settings").size(13.0).color(pal.muted));
             });
         });
@@ -1208,7 +1208,7 @@ impl App {
             card(pal, ui, |ui| {
                 ui.label(RichText::new("Sample mailboxes (Personal and Work) are shown. They go away when you add a real account.").size(13.5).color(pal.muted));
             });
-            // A new Mac: signing in to MailChat brings the mailboxes back.
+            // A new Mac: signing in to Lofimail brings the mailboxes back.
             self.cloud_card(ui, ctx, t);
             return;
         }
@@ -1250,7 +1250,7 @@ impl App {
                             AcctStatus::NeedsPassword => ("Password missing on this Mac · enter it below to sync".to_string(), Color32::from_rgb(0xC8, 0x3A, 0x2E)),
                         };
                         ui.label(RichText::new(txt).size(12.5).color(col));
-                        // Signed in to MailChat: how this mailbox stands on the MailChat server.
+                        // Signed in to Lofimail: how this mailbox stands on the Lofimail server.
                         if let Some((line, bad)) = self.cloud_line(&acc.email) {
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 6.0;
@@ -1308,7 +1308,7 @@ impl App {
                 });
                 if confirming {
                     ui.add_space(6.0);
-                    ui.label(RichText::new("This removes the account from MailChat on all your Macs (the settings are shared through iCloud), and its password and mail from this Mac. Nothing is deleted on the server.").size(12.5).color(pal.muted));
+                    ui.label(RichText::new("This removes the account from Lofimail on all your Macs (the settings are shared through iCloud), and its password and mail from this Mac. Nothing is deleted on the server.").size(12.5).color(pal.muted));
                 }
                 if let Some((email, host, port)) = self.smtp_edit.as_mut().filter(|e| e.0 == acc.email) {
                     let _ = email;
@@ -1837,12 +1837,12 @@ impl App {
 
     fn page_sync(&mut self, ui: &mut Ui, ctx: &egui::Context, t: f64) {
         let pal = self.pal();
-        self.page_header(ui, Icon::Refresh, "Sync", "Choose how often MailChat checks your accounts and how much mail it keeps on this Mac.");
+        self.page_header(ui, Icon::Refresh, "Sync", "Choose how often Lofimail checks your accounts and how much mail it keeps on this Mac.");
         let before = self.cfg.sync;
         let mut s = self.cfg.sync;
         self.section(ui, "Schedule");
         card(pal, ui, |ui| {
-            self.row(ui, Icon::Clock, "Check for new mail", "How often every account is checked while MailChat is open.", |ui| {
+            self.row(ui, Icon::Clock, "Check for new mail", "How often every account is checked while Lofimail is open.", |ui| {
                 egui::ComboBox::from_id_salt("sync_interval").width(170.0).selected_text(interval_label(s.interval_minutes)).show_ui(ui, |ui| {
                     for m in [1, 5, 15, 30, 0] {
                         ui.selectable_value(&mut s.interval_minutes, m, interval_label(m));
@@ -1926,7 +1926,7 @@ impl App {
             }
         });
         ui.add_space(8.0);
-        ui.label(RichText::new("MailChat downloads each account's Inbox and Sent folder. Read, star, archive, delete and spam go back to the server (moves after the 5-second Undo); changes made on other devices come in at the next check. Snooze stays on this Mac. Search covers the mail downloaded here.").size(12.5).color(pal.muted));
+        ui.label(RichText::new("Lofimail downloads each account's Inbox and Sent folder. Read, star, archive, delete and spam go back to the server (moves after the 5-second Undo); changes made on other devices come in at the next check. Snooze stays on this Mac. Search covers the mail downloaded here.").size(12.5).color(pal.muted));
         if sync_all {
             self.sync_all(ctx, t);
         }
@@ -1938,7 +1938,7 @@ impl App {
     fn page_notifications(&mut self, ui: &mut Ui, t: f64) {
         let pal = self.pal();
         self.page_header(ui, Icon::Bell, "Notifications",
-            "Banners when new mail arrives. macOS has the last word: System Settings \u{2192} Notifications \u{2192} MailChat.");
+            "Banners when new mail arrives. macOS has the last word: System Settings \u{2192} Notifications \u{2192} Lofimail.");
         let before = self.cfg.notify;
         let mut n = self.cfg.notify;
         self.section(ui, "New mail");
@@ -2016,7 +2016,7 @@ impl App {
 
     fn page_memory(&mut self, ui: &mut Ui, t: f64) {
         let pal = self.pal();
-        self.page_header(ui, Icon::Card, "Memory & Preferences", "Review what MailChat learned when you moved a sender to another category.");
+        self.page_header(ui, Icon::Card, "Memory & Preferences", "Review what Lofimail learned when you moved a sender to another category.");
         let mut revoke = None;
         card(pal, ui, |ui| {
             if self.memories.is_empty() {
@@ -2092,7 +2092,7 @@ impl App {
         let state = self.update_state.clone();
         card(pal, ui, |ui| {
             ui.horizontal(|ui| {
-                bold(ui, &format!("MailChat {}", crate::update::VERSION), 15.0, pal.ink);
+                bold(ui, &format!("Lofimail {}", crate::update::VERSION), 15.0, pal.ink);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if state == UpdateState::Checking {
                         ui.spinner();
@@ -2106,7 +2106,7 @@ impl App {
                 UpdateState::Available { tag, url, asset } => {
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(format!("MailChat {} is available.", tag.trim_start_matches('v'))).size(13.5).color(pal.blue));
+                        ui.label(RichText::new(format!("Lofimail {} is available.", tag.trim_start_matches('v'))).size(13.5).color(pal.blue));
                         // Installing needs a bundle to replace. From a bare binary there is
                         // nothing to swap, so only the page is offered.
                         if asset.is_some() && crate::update::current_bundle().is_some() {
@@ -2123,7 +2123,7 @@ impl App {
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
                         ui.spinner();
-                        ui.label(RichText::new("Downloading the update. MailChat will restart on its own.").size(13.5).color(pal.muted));
+                        ui.label(RichText::new("Downloading the update. Lofimail will restart on its own.").size(13.5).color(pal.muted));
                     });
                 }
                 UpdateState::InstallFailed(e) => {
@@ -2352,7 +2352,7 @@ fn swatches(ui: &mut Ui, pal: Pal, title: &str, choices: &[Background], chosen: 
     });
 }
 
-/// The version history, read from version.js at the project root when MailChat is built, so it
+/// The version history, read from version.js at the project root when Lofimail is built, so it
 /// always matches the release: (version, date, changes), newest first.
 fn changelog() -> Vec<(String, String, Vec<String>)> {
     const SRC: &str = include_str!("../../version.js");

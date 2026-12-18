@@ -252,7 +252,7 @@ pub fn reply_ics(inv: &Invite, me: &str, my_name: &str, part: Part) -> String {
     format!(
         "BEGIN:VCALENDAR\r\n\
          VERSION:2.0\r\n\
-         PRODID:-//MailChat//EN\r\n\
+         PRODID:-//Lofimail//EN\r\n\
          METHOD:REPLY\r\n\
          BEGIN:VEVENT\r\n\
          UID:{uid}\r\n\
