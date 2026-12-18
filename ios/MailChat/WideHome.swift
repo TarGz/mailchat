@@ -121,7 +121,7 @@ struct WideHome: View {
                     store.toast = Toast(text: n == 0 ? "Everything is already read" : "\(n) marked as read")
                 } label: { Label("Mark All as Read", systemImage: "checkmark.circle") }
                 Button {
-                    store.list(tab).filter { !$0.unread }.forEach { store.archive($0, token: session.token) }
+                    store.archiveAll(store.list(tab).filter { !$0.unread }, token: session.token)
                 } label: { Label("Archive All Read Mail", systemImage: "archivebox") }
                 Button {
                     Task {

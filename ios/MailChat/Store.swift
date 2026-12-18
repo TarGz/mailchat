@@ -390,6 +390,19 @@ final class Store {
     // MARK: actions (done here at once, then on the server)
 
     func archive(_ m: Mail, token: String?) { remove(m, "archive", "Archived", token) }
+
+    /// Archive All Read Mail: every mail at once, with one Undo that brings them all back.
+    func archiveAll(_ ms: [Mail], token: String?) {
+        let ids = Array(Set(ms.filter { $0.folder != "archive" }.flatMap { self.ids($0) }))
+        guard !ids.isEmpty else { return }
+        withAnimation { hidden.formUnion(ids) }
+        toast = Toast(text: "\(ms.count) archived") { [weak self] in
+            withAnimation { self?.hidden.subtract(ids) }
+            // Undo before they reached the server: none of them goes.
+            for id in ids { self?.pending["\(id) move"] = nil }
+        }
+        send(ids, "archive", token)
+    }
     func spam(_ m: Mail, token: String?) { remove(m, "spam", "Moved to Spam", token) }
     func trash(_ m: Mail, token: String?) { remove(m, "trash", "Deleted", token) }
     /// A mail in Spam back to the Inbox; it shows there after the server's next fetch.

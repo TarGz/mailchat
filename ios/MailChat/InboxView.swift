@@ -127,7 +127,7 @@ struct InboxView: View {
                         if n == 0 { store.toast = Toast(text: "Everything is already read") }
                     },
                     MenuItem(icon: "archivebox", title: "Archive all read mail") {
-                        store.list(tab).filter { !$0.unread }.forEach { store.archive($0, token: session.token) }
+                        store.archiveAll(store.list(tab).filter { !$0.unread }, token: session.token)
                     },
                     MenuItem(icon: "arrow.clockwise", title: "Refresh now") {
                         Task {

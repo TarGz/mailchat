@@ -1,8 +1,15 @@
 // Lofimail version. Must match `version` in app/Cargo.toml, which the binary reads.
 // Every commit bumps both together and adds an entry at the top of CHANGELOG.
-const VERSION = "0.35.1";
+const VERSION = "0.35.2";
 
 const CHANGELOG = [
+  {
+    version: "0.35.2",
+    date: "2026-12-18",
+    changes: [
+      "iPhone/iPad: Archive All Read Mail has one Undo that brings every mail back (Undo used to bring back only the last one)",
+    ],
+  },
   {
     version: "0.35.1",
     date: "2026-12-18",
