@@ -1,10 +1,11 @@
 #!/bin/bash
-# Build Lofimail for Mac on this Mac (Apple silicon and Intel, one universal app), zip it and
-# publish it as the GitHub Release v<version>. The apps already installed find it with
-# "Check for updates". Same steps as .github/workflows/release.yml, without waiting for a
-# GitHub Mac runner. Run it from anywhere, after the version commit is pushed.
+# Build Lofimail for Mac on the Mac Studio (Apple silicon and Intel, one universal app, with the
+# light/dark icon from Xcode), bring the zip back here and publish it as the GitHub Release
+# v<version>. The installed apps find it with "Check for updates".
+# Run from the MacBook Pro, after the version commit is pushed:  ./scripts/release-mac.sh
 set -euo pipefail
 cd "$(dirname "$0")/.."
+HOST=targz@targzs-Mac-Studio-3.local
 
 VERSION=$(grep -m1 '^version' app/Cargo.toml | cut -d '"' -f2)
 JS=$(grep -m1 'const VERSION' version.js | cut -d '"' -f2)
@@ -12,9 +13,16 @@ JS=$(grep -m1 'const VERSION' version.js | cut -d '"' -f2)
 git fetch -q origin main
 [ "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" ] || { echo "Push main first: the release points at the pushed commit" >&2; exit 1; }
 
-echo "==> Lofimail $VERSION"
-(cd app && cargo build --release --target aarch64-apple-darwin && cargo build --release --target x86_64-apple-darwin)
-
+echo "==> Lofimail $VERSION, built on the Mac Studio"
+OUT=$(mktemp -d)
+ZIP="$OUT/Lofimail-${VERSION}-macos-universal.zip"
+ssh -o BatchMode=yes "$HOST" "VERSION=$VERSION bash -s" <<'REMOTE'
+set -euo pipefail
+export PATH=$HOME/.cargo/bin:/opt/homebrew/bin:$PATH
+cd ~/Documents/GIT/_RustApp/Lofimail
+git pull -q
+git log -1 --format="==> %h %s"
+(cd app && cargo build -q --release --target aarch64-apple-darwin && cargo build -q --release --target x86_64-apple-darwin)
 OUT=$(mktemp -d)
 APP="$OUT/Lofimail.app"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
@@ -22,16 +30,11 @@ lipo -create -output "$APP/Contents/MacOS/Lofimail" \
   app/target/aarch64-apple-darwin/release/mailchat \
   app/target/x86_64-apple-darwin/release/mailchat
 cp app/assets/MailChat.icns "$APP/Contents/Resources/MailChat.icns"
-# The light/dark icon needs Xcode's actool; without it the .icns (dark) is the icon.
-if xcrun --find actool >/dev/null 2>&1; then
-  ICONOUT=$(mktemp -d)
-  xcrun actool app/assets/AppIcon.icon --compile "$ICONOUT" --platform macosx \
-    --minimum-deployment-target 11.0 --app-icon AppIcon --output-partial-info-plist "$ICONOUT/partial.plist" >/dev/null
-  cp "$ICONOUT/Assets.car" "$APP/Contents/Resources/Assets.car"
-  [ -f "$ICONOUT/AppIcon.icns" ] && cp "$ICONOUT/AppIcon.icns" "$APP/Contents/Resources/MailChat.icns"
-else
-  echo "==> No Xcode here: the icon stays dark" >&2
-fi
+ICONOUT=$(mktemp -d)
+xcrun actool app/assets/AppIcon.icon --compile "$ICONOUT" --platform macosx \
+  --minimum-deployment-target 11.0 --app-icon AppIcon --output-partial-info-plist "$ICONOUT/partial.plist" >/dev/null
+cp "$ICONOUT/Assets.car" "$APP/Contents/Resources/Assets.car"
+[ -f "$ICONOUT/AppIcon.icns" ] && cp "$ICONOUT/AppIcon.icns" "$APP/Contents/Resources/MailChat.icns"
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -54,8 +57,10 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 PLIST
 # Ad-hoc seal (not a Developer ID signature): Apple silicon refuses to run a bundle without one.
 codesign --force --deep --sign - "$APP"
-ZIP="$OUT/Lofimail-${VERSION}-macos-universal.zip"
-ditto -c -k --keepParent "$APP" "$ZIP"
+mkdir -p ~/Documents/GIT/_RustApp/Lofimail/dist
+ditto -c -k --keepParent "$APP" ~/Documents/GIT/_RustApp/Lofimail/dist/Lofimail-${VERSION}-macos-universal.zip
+REMOTE
+scp -q "$HOST:Documents/GIT/_RustApp/Lofimail/dist/Lofimail-${VERSION}-macos-universal.zip" "$ZIP"
 
 gh release create "v$VERSION" "$ZIP" --target "$(git rev-parse HEAD)" --title "v$VERSION" --notes "Lofimail $VERSION for Mac (Apple silicon and Intel).
 

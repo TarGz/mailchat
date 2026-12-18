@@ -1,8 +1,17 @@
 // Lofimail version. Must match `version` in app/Cargo.toml, which the binary reads.
 // Every commit bumps both together and adds an entry at the top of CHANGELOG.
-const VERSION = "0.33.2";
+const VERSION = "0.33.3";
 
 const CHANGELOG = [
+  {
+    version: "0.33.3",
+    date: "2026-12-18",
+    changes: [
+      "Builds: the Mac Studio builds everything, driven from the MacBook Pro over SSH",
+      "scripts/ios-testflight.sh: builds the iPhone/iPad app on the Mac Studio and uploads it to TestFlight, with one signing certificate kept in the Mac Studio's build keychain",
+      "scripts/release-mac.sh: builds the Mac app on the Mac Studio, with the light/dark icon, and publishes the GitHub Release",
+    ],
+  },
   {
     version: "0.33.2",
     date: "2026-12-18",
