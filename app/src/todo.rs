@@ -27,6 +27,17 @@ fn key(server: &str) -> String {
     server.trim().trim_end_matches('/').to_string()
 }
 
+/// The token this Mac kept before the Lofimail account did (0.36 and older), if any.
+pub fn old_token(server: &str) -> Option<String> {
+    (!key(server).is_empty()).then(|| load_token(server).ok()).flatten()
+}
+
+pub fn forget_old_token(server: &str) {
+    if let Ok(e) = keyring::Entry::new(KEYCHAIN_SERVICE, &key(server)) {
+        let _ = e.delete_credential();
+    }
+}
+
 pub fn save_token(server: &str, token: &str) -> Result<(), String> {
     keyring::Entry::new(KEYCHAIN_SERVICE, &key(server)).and_then(|e| e.set_password(token.trim())).map_err(|e| e.to_string())
 }
@@ -40,12 +51,14 @@ pub fn has_token(server: &str) -> bool {
     !key(server).is_empty() && load_token(server).is_ok()
 }
 
-/// Create the task on its own thread; the outcome comes back on `tx`.
-pub fn add(target: TodoTarget, server: String, task: Task, tx: Sender<Outcome>, ctx: eframe::egui::Context) {
+/// Create the task on its own thread; the outcome comes back on `tx`. `account`: the Lofimail
+/// sign-in token, when this Mac is signed in.
+pub fn add(target: TodoTarget, server: String, account: Option<String>, task: Task, tx: Sender<Outcome>, ctx: eframe::egui::Context) {
     std::thread::spawn(move || {
-        let out = match target {
-            TodoTarget::Reminders => to_reminders(&task),
-            TodoTarget::OpenTodo => to_opentodo(&server, &task),
+        let out = match (target, account) {
+            (TodoTarget::Reminders, _) => to_reminders(&task),
+            (TodoTarget::OpenTodo, Some(account)) => via_account(&account, &server, &task),
+            (TodoTarget::OpenTodo, None) => to_opentodo(&server, &task),
         };
         match &out {
             Ok(w) => eprintln!("[mailchat] todo added in {w}: “{}”", task.title),
@@ -54,6 +67,28 @@ pub fn add(target: TodoTarget, server: String, task: Task, tx: Sender<Outcome>, 
         let _ = tx.send(out);
         ctx.request_repaint();
     });
+}
+
+/// The same mail twice gives the same task, not a second one.
+fn idempotency_key(task: &Task) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    task.message_id.as_deref().unwrap_or(&task.title).hash(&mut h);
+    format!("mailchat-{:016x}", h.finish())
+}
+
+fn via_account(account: &str, server: &str, task: &Task) -> Outcome {
+    let mut body = serde_json::json!({ "title": task.title, "description": task.note, "key": idempotency_key(task) });
+    if let Some(id) = task.message_id.as_ref().filter(|i| !i.is_empty() && i.len() <= 512) {
+        body["message_id"] = serde_json::json!(id);
+    }
+    match crate::cloud::add_todo(account, body) {
+        Ok(()) => Ok("OpenTodo".into()),
+        // A Lofimail server older than 0.37: straight to OpenTodo with this Mac's token.
+        Err((404, _)) if old_token(server).is_some() => to_opentodo(server, task),
+        Err((401, _)) => Err("Signed out of Lofimail: sign in again in Settings → Account".into()),
+        Err((_, e)) => Err(e),
+    }
 }
 
 fn to_reminders(task: &Task) -> Outcome {
@@ -93,13 +128,7 @@ fn to_opentodo(server: &str, task: &Task) -> Outcome {
         let title: String = task.title.chars().take(500).collect();
         body["origin"] = serde_json::json!({ "kind": "email", "id": id, "title": title });
     }
-    // The same mail twice gives the same task, not a second one.
-    let key = {
-        use std::hash::{Hash, Hasher};
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        task.message_id.as_deref().unwrap_or(&task.title).hash(&mut h);
-        format!("mailchat-{:016x}", h.finish())
-    };
+    let key = idempotency_key(task);
     let tls = native_tls::TlsConnector::new().map_err(|e| e.to_string())?;
     let agent = ureq::AgentBuilder::new().tls_connector(std::sync::Arc::new(tls)).timeout(Duration::from_secs(15)).build();
     match agent

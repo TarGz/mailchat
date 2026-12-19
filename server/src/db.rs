@@ -92,7 +92,16 @@ pub fn open(dir: &Path) -> Result<Connection, String> {
          -- The highest message id ever given. SQLite alone gives the next mail the id of the
          -- newest one deleted, and the apps still keep that id (pending actions, caches).
          CREATE TABLE IF NOT EXISTS ids (last INTEGER NOT NULL);
-         INSERT INTO ids SELECT COALESCE(MAX(id), 0) FROM messages WHERE NOT EXISTS (SELECT 1 FROM ids);",
+         INSERT INTO ids SELECT COALESCE(MAX(id), 0) FROM messages WHERE NOT EXISTS (SELECT 1 FROM ids);
+         -- Services the account sends things to (kind 'opentodo': Add to Todo). The token is
+         -- sealed with the same key as the mailbox passwords and never leaves the server.
+         CREATE TABLE IF NOT EXISTS integrations (
+             user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+             kind TEXT NOT NULL,
+             url TEXT NOT NULL,
+             token_sealed BLOB,
+             PRIMARY KEY (user_id, kind)
+         );",
     )
     .map_err(|e| e.to_string())?;
     Ok(c)
@@ -230,6 +239,22 @@ mod tests {
         c.execute("DELETE FROM messages WHERE id = ?1", [a]).unwrap();
         let b = add(2);
         assert!(b > a);
+        drop(c);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An account's OpenTodo settings go with the account.
+    #[test]
+    fn integrations_go_with_their_user() {
+        let dir = std::env::temp_dir().join(format!("mailchat-integrations-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let c = super::open(&dir).unwrap();
+        c.execute_batch("INSERT INTO users VALUES (1, 'a@b.c', 'h', 0);
+            INSERT INTO integrations (user_id, kind, url, token_sealed) VALUES (1, 'opentodo', 'https://t.example', X'01');").unwrap();
+        c.execute("DELETE FROM users WHERE id = 1", []).unwrap();
+        let n: i64 = c.query_row("SELECT COUNT(*) FROM integrations", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 0);
         drop(c);
         let _ = std::fs::remove_dir_all(&dir);
     }

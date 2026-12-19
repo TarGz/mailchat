@@ -22,6 +22,71 @@ pub enum CloudEvent {
     Expired,
     /// The account's mailboxes with their passwords, or why they couldn't be had.
     Credentials(Result<Vec<Cred>, String>),
+    /// The account's OpenTodo server address, and whether it holds a token.
+    OpenTodo { url: String, has_token: bool },
+    /// Settings → To-do saved in the account (with a token or not), or why not.
+    /// has_token: whether the account still holds a token (a new address drops it).
+    OpenTodoSaved { with_token: bool, result: Result<bool, String> },
+}
+
+/// The account's OpenTodo settings. A token this Mac kept in its keychain before 0.37 goes to
+/// the account first, once, and leaves the keychain only when the server has it (an account
+/// that already has one keeps its own).
+pub fn opentodo(token: String, old_url: String, tx: Sender<SyncEvent>, ctx: eframe::egui::Context) {
+    std::thread::spawn(move || {
+        let auth = format!("Bearer {token}");
+        let Ok(a) = agent() else { return };
+        let get = || call(a.get(&format!("{SERVER}/api/integrations/opentodo")).set("Authorization", &auth), None);
+        let mut r = get();
+        if let (Ok(v), Some(old)) = (&r, crate::todo::old_token(&old_url)) {
+            let moved = if v["has_token"].as_bool() == Some(true) {
+                true
+            } else {
+                call(a.put(&format!("{SERVER}/api/integrations/opentodo")).set("Authorization", &auth), Some(json!({ "url": old_url, "token": old })))
+                    .is_ok()
+            };
+            if moved {
+                crate::todo::forget_old_token(&old_url);
+                eprintln!("[mailchat] OpenTodo token moved from this Mac's keychain to the Lofimail account");
+                r = get();
+            }
+        }
+        let ev = match r {
+            Ok(v) => CloudEvent::OpenTodo { url: v["url"].as_str().unwrap_or("").to_string(), has_token: v["has_token"].as_bool().unwrap_or(false) },
+            Err((401, _)) => CloudEvent::Expired,
+            Err(_) => return,
+        };
+        let _ = tx.send(SyncEvent::Cloud(ev));
+        ctx.request_repaint();
+    });
+}
+
+/// Keep the OpenTodo server address in the account, and the token when one is given.
+pub fn set_opentodo(token: String, url: String, todo_token: Option<String>, tx: Sender<SyncEvent>, ctx: eframe::egui::Context) {
+    std::thread::spawn(move || {
+        let with_token = todo_token.is_some();
+        let mut body = json!({ "url": url });
+        if let Some(t) = todo_token {
+            body["token"] = json!(t.trim());
+        }
+        let r = agent()
+            .map_err(|e| (0, e))
+            .and_then(|a| call(a.put(&format!("{SERVER}/api/integrations/opentodo")).set("Authorization", &format!("Bearer {token}")), Some(body)));
+        let ev = match r {
+            Ok(v) => CloudEvent::OpenTodoSaved { with_token, result: Ok(v["has_token"].as_bool().unwrap_or(false)) },
+            Err((401, _)) => CloudEvent::Expired,
+            Err((_, e)) => CloudEvent::OpenTodoSaved { with_token, result: Err(e) },
+        };
+        let _ = tx.send(SyncEvent::Cloud(ev));
+        ctx.request_repaint();
+    });
+}
+
+/// Add to todo through the account: the Lofimail server posts the task with its OpenTodo token.
+/// Err((404, _)): a server older than 0.37.
+pub fn add_todo(token: &str, body: Value) -> Result<(), (u16, String)> {
+    let a = agent().map_err(|e| (0, e))?;
+    call(a.post(&format!("{SERVER}/api/todo")).set("Authorization", &format!("Bearer {token}")), Some(body)).map(|_| ())
 }
 
 pub struct Cred {

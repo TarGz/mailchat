@@ -606,6 +606,8 @@ impl App {
                 }
                 self.cloud_form = CloudForm::default();
                 self.cloud_token = Some(token);
+                self.todo_asked = false;
+                self.todo_token_saved = None;
                 self.cfg.cloud_email = Some(email.clone());
                 if let Err(e) = self.save_cfg() {
                     self.toast(t, format!("Not saved: {e}"), None);
@@ -677,9 +679,26 @@ impl App {
                     crate::cloud::delete_token(&email);
                 }
                 self.cloud_token = None;
+                self.todo_token_saved = None;
                 let _ = self.save_cfg();
                 self.toast(t, "Signed out of Lofimail: sign in again", None);
             }
+            CloudEvent::OpenTodo { url, has_token } => {
+                if !url.is_empty() && url != self.cfg.todo.opentodo_url {
+                    self.cfg.todo.opentodo_url = url;
+                    let _ = self.save_cfg();
+                }
+                self.todo_token_saved = Some(has_token);
+            }
+            CloudEvent::OpenTodoSaved { with_token, result } => match result {
+                Ok(has) if with_token => {
+                    self.todo_token.clear();
+                    self.todo_token_saved = Some(has);
+                    self.toast(t, "OpenTodo token saved in your Lofimail account", None);
+                }
+                Ok(has) => self.todo_token_saved = Some(has),
+                Err(e) => self.toast(t, format!("OpenTodo settings not saved: {e}"), None),
+            },
             CloudEvent::Pushed { saved, failed } => {
                 self.cloud_pushing = false;
                 for (email, e) in &failed {
@@ -876,6 +895,7 @@ impl App {
             if let (Some(token), Some(email)) = (self.cloud_token.take(), self.cfg.cloud_email.take()) {
                 crate::cloud::sign_out(token);
                 crate::cloud::delete_token(&email);
+                self.todo_token_saved = None;
             }
             if let Err(e) = self.save_cfg() {
                 self.toast(t, format!("Not saved: {e}"), None);
@@ -2260,11 +2280,12 @@ impl App {
         }
         if target == sync::TodoTarget::OpenTodo {
             self.section(ui, "OpenTodo");
+            let account = self.cloud_token.is_some();
             let mut save_token = false;
             card(pal, ui, |ui| {
                 ui.label(RichText::new("Server address").size(13.5).color(pal.muted));
                 let r = ui.add(egui::TextEdit::singleline(&mut self.cfg.todo.opentodo_url).hint_text("https://todo.example.com").desired_width(360.0));
-                if r.changed() {
+                if r.changed() && !account {
                     self.todo_token_saved = None;
                 }
                 // Saved when the field is left: comparing with the start of the frame would never
@@ -2272,16 +2293,20 @@ impl App {
                 if r.lost_focus() {
                     let url = self.cfg.todo.opentodo_url.trim().trim_end_matches('/').to_string();
                     self.cfg.todo.opentodo_url = if url.is_empty() || url.contains("://") { url } else { format!("https://{url}") };
-                    self.todo_token_saved = None;
                     save = true;
+                    match self.cloud_token.clone() {
+                        Some(token) => crate::cloud::set_opentodo(token, self.cfg.todo.opentodo_url.clone(), None, self.sync_tx.clone(), ui.ctx().clone()),
+                        None => self.todo_token_saved = None,
+                    }
                 }
                 ui.add_space(10.0);
                 ui.label(RichText::new("Token").size(13.5).color(pal.muted));
-                // Looked up once, not every frame: each look reads the keychain.
-                let saved = *self.todo_token_saved.get_or_insert_with(|| crate::todo::has_token(&self.cfg.todo.opentodo_url));
+                // Looked up once, not every frame: each look reads the keychain. Signed in, the
+                // account's answer fills it in (asked at start, see todo_asked).
+                let saved = if account { self.todo_token_saved == Some(true) } else { *self.todo_token_saved.get_or_insert_with(|| crate::todo::has_token(&self.cfg.todo.opentodo_url)) };
                 if saved {
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("Saved on this Mac").size(13.5).color(pal.green));
+                        ui.label(RichText::new(if account { "Saved in your Lofimail account" } else { "Saved on this Mac" }).size(13.5).color(pal.green));
                         if ui.add(egui::Label::new(RichText::new("Replace").size(13.5).color(pal.blue)).sense(Sense::click())).clicked() {
                             self.todo_token_saved = Some(false);
                         }
@@ -2296,12 +2321,20 @@ impl App {
                 }
                 ui.add_space(6.0);
                 ui.label(
-                    RichText::new("Create it in OpenTodo: Settings → Integrations → API tokens → New token. The token stays in this Mac's keychain; paste it once on each Mac.")
-                        .size(12.5)
-                        .color(pal.muted),
+                    RichText::new(if account {
+                        "Create it in OpenTodo: Settings → Integrations → API tokens → New token. Your Lofimail account keeps it: every iPhone, iPad and Mac signed in uses it."
+                    } else {
+                        "Create it in OpenTodo: Settings → Integrations → API tokens → New token. The token stays in this Mac's keychain; paste it once on each Mac."
+                    })
+                    .size(12.5)
+                    .color(pal.muted),
                 );
             });
-            if save_token {
+            if save_token && account {
+                if let Some(token) = self.cloud_token.clone() {
+                    crate::cloud::set_opentodo(token, self.cfg.todo.opentodo_url.clone(), Some(self.todo_token.trim().to_string()), self.sync_tx.clone(), ui.ctx().clone());
+                }
+            } else if save_token {
                 match crate::todo::save_token(&self.cfg.todo.opentodo_url, &self.todo_token) {
                     Ok(()) => {
                         self.todo_token.clear();

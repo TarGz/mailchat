@@ -232,6 +232,32 @@ server and in search. → `{"ok": true}`
 or Cc. `since`: the oldest of both, or null. Counts cover only the mail the server keeps
 (the sync window).
 
+## To-do (OpenTodo)
+
+The account's OpenTodo server and token, shared by every device signed in to it. The token
+is kept sealed and never sent back.
+
+### GET /api/integrations/opentodo
+→ `{"url": "https://todo.example.com", "has_token": true}` (`""` and `false` when not set)
+
+### PUT /api/integrations/opentodo
+```json
+{"url": "https://todo.example.com", "token": "ot_…"}
+```
+`token` empty or missing: the saved one is kept, unless `url` changed (a token goes only to
+the server it was made on). → `{"ok": true, "has_token": true}`
+
+### DELETE /api/integrations/opentodo
+→ `{"ok": true}`
+
+### POST /api/todo
+```json
+{"title": "Subject", "description": "From …", "message_id": "<…@…>", "key": "lofimail-…"}
+```
+The server posts the task to OpenTodo (`POST /api/v1/tasks`). `message_id` and `key` are
+optional; the same `key` twice gives one task. → `{"ok": true}`. Not set: 400. OpenTodo
+refused or unreachable: 502 with its reason (never 401).
+
 ## Notifications
 
 ### POST /api/devices

@@ -355,8 +355,11 @@ struct App {
     todo_rx: Receiver<todo::Outcome>,
     /// The OpenTodo token being typed in Settings → To-do (never saved in the settings file).
     todo_token: String,
-    /// Whether the keychain holds an OpenTodo token for the server set; None: not looked yet.
+    /// Whether an OpenTodo token is saved (in the Lofimail account when signed in, else in this
+    /// Mac's keychain); None: not looked yet.
     todo_token_saved: Option<bool>,
+    /// The Lofimail account was asked for its OpenTodo settings (once per sign-in).
+    todo_asked: bool,
     /// The signatures being edited in Settings → Accounts, by account, as text plus bold and links.
     sig_docs: HashMap<usize, sigedit::Doc>,
     /// Settings → Signatures: the editor, while open.
@@ -542,6 +545,7 @@ impl App {
             todo_rx,
             todo_token: String::new(),
             todo_token_saved: None,
+            todo_asked: false,
             sig_docs: HashMap::new(),
             sig_sheet: None,
             avatars: avatars::Avatars::new(ctx.clone()),
@@ -1275,6 +1279,13 @@ impl App {
                 cloud::credentials(token, self.sync_tx.clone(), ctx.clone());
             }
         }
+        // The account's OpenTodo settings, and this Mac's old token moved to it.
+        if !self.todo_asked {
+            if let Some(token) = self.cloud_token.clone() {
+                self.todo_asked = true;
+                cloud::opentodo(token, self.cfg.todo.opentodo_url.clone(), self.sync_tx.clone(), ctx.clone());
+            }
+        }
         if !self.sync_started && self.cloud_creds_ready && self.real_mode() {
             self.sync_started = true;
             self.sync_all(ctx, t);
@@ -1939,7 +1950,7 @@ impl App {
         }
         let target = self.cfg.todo.target;
         self.toast(t, match target { sync::TodoTarget::Reminders => "Adding to Reminders…", sync::TodoTarget::OpenTodo => "Adding to OpenTodo…" }, None);
-        todo::add(target, self.cfg.todo.opentodo_url.clone(), todo::Task { title, note, message_id }, self.todo_tx.clone(), self.ectx.clone());
+        todo::add(target, self.cfg.todo.opentodo_url.clone(), self.cloud_token.clone(), todo::Task { title, note, message_id }, self.todo_tx.clone(), self.ectx.clone());
     }
 
     fn toggle_star(&mut self, id: usize) {

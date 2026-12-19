@@ -358,7 +358,7 @@ struct ReaderView: View {
             MenuItem(icon: "arrowshape.turn.up.left.2", title: "Reply All") { withFull(m) { full in router.replyAll(to: m, full: full, mine: store.isMine) } },
             MenuItem(icon: "arrowshape.turn.up.right", title: "Forward") { withFull(m) { full in router.forward(m, text: full.plain) } },
             MenuItem(icon: "envelope", title: "Mark as Unread") { store.setRead(m, false, token: session.token); dismiss() },
-            MenuItem(icon: "checkmark.square", title: "Add to Todo") { Task { store.toast = Toast(text: await Todo.add(m)) } },
+            MenuItem(icon: "checkmark.square", title: "Add to Todo") { Task { store.toast = Toast(text: await Todo.add(m, token: session.token)) } },
             MenuItem(icon: "chevron.left.forwardslash.chevron.right", title: "Show Original") { showOriginal(m) },
             MenuItem(icon: "globe", title: "Open in Browser") { openInBrowser(m) },
             .line,

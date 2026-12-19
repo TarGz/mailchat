@@ -282,6 +282,31 @@ enum API {
         let _: [String: Bool] = try await call("DELETE", "/api/drafts/\(id)", token: token, body: nil)
     }
 
+    /// Settings → To-do: the account's OpenTodo server. The token is kept on the server, never sent back.
+    struct OpenTodo: Decodable {
+        let url: String
+        let has_token: Bool
+    }
+
+    static func openTodo(token: String) async throws -> OpenTodo {
+        try await call("GET", "/api/integrations/opentodo", token: token, body: nil)
+    }
+
+    /// `todoToken` nil or empty: the saved one is kept, unless the address changed. Whether a token is saved.
+    @discardableResult
+    static func setOpenTodo(token: String, url: String, todoToken: String?) async throws -> Bool {
+        var b = ["url": url]
+        if let t = todoToken, !t.isEmpty { b["token"] = t }
+        let r: [String: Bool] = try await call("PUT", "/api/integrations/opentodo", token: token, body: try JSONSerialization.data(withJSONObject: b))
+        return r["has_token"] ?? false
+    }
+
+    /// The server posts the task to the account's OpenTodo.
+    static func addTodo(token: String, title: String, description: String, key: String) async throws {
+        let b = ["title": title, "description": description, "key": key]
+        let _: [String: Bool] = try await call("POST", "/api/todo", token: token, body: try JSONSerialization.data(withJSONObject: b))
+    }
+
     /// Text for a path or query: only letters, digits and -._~ stay as they are ("+" would read as a space).
     private static func escape(_ s: String) -> String {
         s.addingPercentEncoding(withAllowedCharacters: CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~")) ?? s

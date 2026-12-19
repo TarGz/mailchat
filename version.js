@@ -1,8 +1,17 @@
 // Lofimail version. Must match `version` in app/Cargo.toml, which the binary reads.
 // Every commit bumps both together and adds an entry at the top of CHANGELOG.
-const VERSION = "0.36.1";
+const VERSION = "0.37.0";
 
 const CHANGELOG = [
+  {
+    version: "0.37.0",
+    date: "2026-12-19",
+    changes: [
+      "Server: the account keeps its OpenTodo address and token (sealed, never sent back) and posts Add to Todo tasks itself",
+      "iPhone/iPad/Mac: Settings → To-do reads and writes the account; a token kept on the device moves to the account once",
+      "A new OpenTodo address drops the saved token: a token only goes to the server it was made on",
+    ],
+  },
   {
     version: "0.36.1",
     date: "2026-12-19",

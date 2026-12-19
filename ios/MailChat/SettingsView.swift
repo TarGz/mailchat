@@ -425,11 +425,14 @@ struct SyncPage: View {
 
 /// The Mac app's To-do settings: where Add to Todo sends the mail, Reminders or OpenTodo.
 struct TodoPage: View {
+    @Environment(Session.self) private var session
     @Environment(\.pal) private var pal
     @State private var target = Todo.target
-    @State private var url = Todo.server
+    @State private var url = ""
+    /// The address the Lofimail account has; nil until read.
+    @State private var sentURL: String?
     @State private var token = ""
-    @State private var saved = Todo.hasToken
+    @State private var saved = false
     @State private var note: String?
 
     var body: some View {
@@ -469,7 +472,7 @@ struct TodoPage: View {
                             field("Token") {
                                 if saved {
                                     HStack {
-                                        Text("Saved on this device").foregroundStyle(pal.green)
+                                        Text("Saved in your Lofimail account").foregroundStyle(pal.green)
                                         Spacer()
                                         Button("Replace") { saved = false }.foregroundStyle(pal.blue)
                                     }
@@ -483,13 +486,27 @@ struct TodoPage: View {
                                 }
                             }
                         }
-                        Note(text: note ?? "Create it in OpenTodo: Settings → Integrations → API tokens → New token. The token stays in this device's keychain; paste it once on each device.")
+                        Note(text: note ?? "Create it in OpenTodo: Settings → Integrations → API tokens → New token. Your Lofimail account keeps it: every iPhone, iPad and Mac signed in uses it.")
                     }
                 }
                 .padding(.bottom, 40)
             }
         }
+        .task(load)
         .onDisappear(perform: saveURL)
+    }
+
+    private func load() async {
+        guard let t = session.token else { return }
+        await Todo.moveToAccount(token: t)
+        do {
+            let now = try await API.openTodo(token: t)
+            url = now.url
+            sentURL = now.url
+            saved = now.has_token
+        } catch {
+            note = error.localizedDescription
+        }
     }
 
     private func field<C: View>(_ label: String, @ViewBuilder _ content: () -> C) -> some View {
@@ -503,18 +520,32 @@ struct TodoPage: View {
     private func saveURL() {
         let u = url.trimmingCharacters(in: .whitespaces).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         url = u.isEmpty || u.contains("://") ? u : "https://" + u
-        if url != Todo.server {
-            Todo.server = url
-            saved = Todo.hasToken
+        // Not before the account's address is read, and only when it changed.
+        guard let before = sentURL, url != before, let t = session.token else { return }
+        sentURL = url
+        let u2 = url
+        Task {
+            do { saved = try await API.setOpenTodo(token: t, url: u2, todoToken: nil) } catch { note = error.localizedDescription }
         }
     }
 
     private func saveToken() {
-        saveURL()
-        Todo.saveToken(token.trimmingCharacters(in: .whitespacesAndNewlines))
-        token = ""
-        saved = Todo.hasToken
-        note = saved ? "OpenTodo token saved on this device" : "Token not saved"
+        let u = url.trimmingCharacters(in: .whitespaces).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        url = u.isEmpty || u.contains("://") ? u : "https://" + u
+        let tok = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let t = session.token, !tok.isEmpty else { return }
+        let u2 = url
+        Task {
+            do {
+                try await API.setOpenTodo(token: t, url: u2, todoToken: tok)
+                sentURL = u2
+                token = ""
+                saved = true
+                note = "OpenTodo token saved in your Lofimail account"
+            } catch {
+                note = "Token not saved: \(error.localizedDescription)"
+            }
+        }
     }
 }
 

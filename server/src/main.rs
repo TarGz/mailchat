@@ -14,6 +14,7 @@ mod fetch;
 mod mail;
 mod push;
 mod send;
+mod todo;
 
 use axum::extract::{DefaultBodyLimit, Path, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -579,6 +580,8 @@ fn router(app: App) -> Router {
         .route("/api/sync/now", post(sync_now))
         .route("/api/devices/test", post(test_push))
         .route("/api/devices/:token", delete(remove_device))
+        .route("/api/integrations/opentodo", get(todo::get).put(todo::put).delete(todo::delete))
+        .route("/api/todo", post(todo::add))
         .with_state(app)
 }
 
