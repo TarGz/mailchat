@@ -224,11 +224,15 @@ fn fetch_folder(app: &App, id: i64, s: &mut Session, folder: &str, name: &str, o
                 (k.seal_str(&m.from_name), k.seal_str(&m.from_addr), k.seal_str(&m.to), k.seal_str(&m.subject), k.seal_str(&m.preview));
             let n = db
                 .execute(
-                    "INSERT OR IGNORE INTO messages (mailbox_id, folder, uid, from_name, from_addr, to_addr, subject, date, preview, unread, raw_sealed, starred)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                    // A new id each time, never one a deleted mail had.
+                    "INSERT OR IGNORE INTO messages (id, mailbox_id, folder, uid, from_name, from_addr, to_addr, subject, date, preview, unread, raw_sealed, starred)
+                     VALUES ((SELECT MAX(i.last, IFNULL((SELECT MAX(id) FROM messages), 0)) + 1 FROM ids i), ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
                     rusqlite::params![id, folder, m.uid, from_name, from_addr, to, subject, m.date, preview, m.unread, sealed, m.starred],
                 )
                 .unwrap_or(0);
+            if n > 0 {
+                let _ = db.execute("UPDATE ids SET last = ?1", [db.last_insert_rowid()]);
+            }
             added += n;
             if n > 0 && notifies && m.unread && m.date > crate::db::now() - 86400 && !blocked.contains(&m.from_addr) {
                 let who = if m.from_name.trim().is_empty() { m.from_addr.clone() } else { m.from_name.clone() };

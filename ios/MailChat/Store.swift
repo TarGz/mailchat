@@ -363,12 +363,16 @@ final class Store {
     }
 
     /// The draft a new one replaces, out of Drafts.
+    /// Taken out of the list, not hidden by its id: a later mail can't vanish with it.
     func dropDraft(_ id: Int64, token: String) async {
-        withAnimation { _ = hidden.insert(id) }
+        let gone = folderMail.filter { $0.id == id }
+        withAnimation { folderMail.removeAll { $0.id == id } }
         do {
             try await API.deleteDraft(token: token, id: id)
+            known[id] = nil
+            fulls[id] = nil
         } catch {
-            withAnimation { _ = hidden.remove(id) }
+            if folderKey.hasPrefix("drafts "), !gone.isEmpty { withAnimation { folderMail = (folderMail + gone).sorted { $0.date > $1.date } } }
             toast = Toast(text: "The old draft is still in Drafts: \(error.localizedDescription)")
         }
     }

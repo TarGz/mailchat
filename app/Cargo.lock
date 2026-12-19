@@ -2686,7 +2686,7 @@ dependencies = [
 
 [[package]]
 name = "mailchat"
-version = "0.36.0"
+version = "0.36.1"
 dependencies = [
  "base64 0.22.1",
  "block2 0.6.2",

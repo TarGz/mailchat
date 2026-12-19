@@ -88,7 +88,11 @@ pub fn open(dir: &Path) -> Result<Connection, String> {
              user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
              addr TEXT NOT NULL,
              PRIMARY KEY (user_id, addr)
-         );",
+         );
+         -- The highest message id ever given. SQLite alone gives the next mail the id of the
+         -- newest one deleted, and the apps still keep that id (pending actions, caches).
+         CREATE TABLE IF NOT EXISTS ids (last INTEGER NOT NULL);
+         INSERT INTO ids SELECT COALESCE(MAX(id), 0) FROM messages WHERE NOT EXISTS (SELECT 1 FROM ids);",
     )
     .map_err(|e| e.to_string())?;
     Ok(c)
@@ -200,6 +204,33 @@ mod tests {
         c.execute("INSERT INTO snoozes VALUES (7, 99)", []).unwrap();
         c.execute("DELETE FROM messages WHERE id = 7", []).unwrap();
         assert_eq!(c.query_row("SELECT COUNT(*) FROM snoozes", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Deleting the newest mail doesn't free its id: the next mail gets a new one.
+    #[test]
+    fn ids_are_never_reused() {
+        let dir = std::env::temp_dir().join(format!("mailchat-ids-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let c = super::open(&dir).unwrap();
+        c.execute_batch("INSERT INTO users VALUES (1, 'a@b.c', 'h', 0);
+            INSERT INTO mailboxes (id, user_id, email, host, port, username, pw_sealed) VALUES (1, 1, 'a@b.c', 'h', 993, 'a', X'00');").unwrap();
+        let add = |uid: i64| -> i64 {
+            c.execute(
+                "INSERT OR IGNORE INTO messages (id, mailbox_id, folder, uid, from_name, from_addr, to_addr, subject, date, preview, unread, raw_sealed, starred)
+                 VALUES ((SELECT MAX(i.last, IFNULL((SELECT MAX(id) FROM messages), 0)) + 1 FROM ids i), 1, 'drafts', ?1, X'', X'', X'', X'', 0, X'', 0, X'', 0)",
+                [uid],
+            ).unwrap();
+            let id = c.last_insert_rowid();
+            c.execute("UPDATE ids SET last = ?1", [id]).unwrap();
+            id
+        };
+        let a = add(1);
+        c.execute("DELETE FROM messages WHERE id = ?1", [a]).unwrap();
+        let b = add(2);
+        assert!(b > a);
+        drop(c);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
