@@ -4,7 +4,7 @@ enum Route: Hashable {
     case reader(ids: [Int64], id: Int64)
     case search
     case settings
-    case account, mailboxes, addMailbox, signatures, signature(String), appearance, sync, notifications, blocked
+    case account, mailboxes, addMailbox, signatures, signature(String), appearance, sync, todo, notifications, blocked
     /// The sender page, by address.
     case person(String)
 }

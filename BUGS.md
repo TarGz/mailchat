@@ -12,6 +12,9 @@ This file tracks known bugs in the repo. Keep it up to date so any agent working
 
 ## Open
 
+### iPhone : Drafts affiche 1 mais la liste est vide
+Le menu des boîtes compte 1 brouillon, le dossier Drafts dit « Nothing in Drafts ».
+
 ### Quitting too soon loses the action
 Quit within 5 s of Send, archive, delete or spam: the mail is not sent, the move is not done.
 

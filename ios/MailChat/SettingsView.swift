@@ -81,6 +81,8 @@ struct SettingsView: View {
                         RowLine()
                         NavigationLink(value: Route.sync) { PlainRow(icon: "arrow.triangle.2.circlepath", title: "Sync") }
                         RowLine()
+                        NavigationLink(value: Route.todo) { PlainRow(icon: "checkmark.circle", title: "To-do", value: Todo.target == .openTodo ? "OpenTodo" : "Reminders") }
+                        RowLine()
                         NavigationLink(value: Route.notifications) { PlainRow(icon: "envelope", title: "Notifications", value: notify && !Push.denied ? "On" : "Off") }
                         RowLine()
                         Button {
@@ -418,6 +420,101 @@ struct SyncPage: View {
                 self.error = "Not saved: \(error.localizedDescription)"
             }
         }
+    }
+}
+
+/// The Mac app's To-do settings: where Add to Todo sends the mail, Reminders or OpenTodo.
+struct TodoPage: View {
+    @Environment(\.pal) private var pal
+    @State private var target = Todo.target
+    @State private var url = Todo.server
+    @State private var token = ""
+    @State private var saved = Todo.hasToken
+    @State private var note: String?
+
+    var body: some View {
+        Page(title: "To-do") {
+            ScrollView {
+                VStack(spacing: 0) {
+                    SectionHead(text: "Add to Todo")
+                    Group2 {
+                        HStack(spacing: 14) {
+                            Image(systemName: "checkmark.circle").font(.system(size: 17, weight: .medium)).foregroundStyle(pal.green)
+                                .frame(width: 38, height: 38).background(pal.greenBg, in: RoundedRectangle(cornerRadius: 12))
+                            Text("Send to").font(.system(size: 16.5)).foregroundStyle(pal.ink)
+                            Spacer()
+                            Menu {
+                                ForEach(Todo.Target.allCases, id: \.self) { t in
+                                    Button { target = t; Todo.target = t } label: {
+                                        if target == t { Label(t.label, systemImage: "checkmark") } else { Text(t.label) }
+                                    }
+                                }
+                            } label: {
+                                Text(target.label).font(.system(size: 15)).foregroundStyle(pal.muted)
+                            }
+                        }
+                        .padding(.horizontal, 16).padding(.vertical, 12)
+                    }
+                    Note(text: "The mail's subject becomes the task, its sender and date the note.")
+
+                    if target == .openTodo {
+                        SectionHead(text: "OpenTodo")
+                        Group2 {
+                            field("Server address") {
+                                TextField("https://todo.example.com", text: $url)
+                                    .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+                                    .onSubmit(saveURL)
+                            }
+                            Hairline(inset: 18)
+                            field("Token") {
+                                if saved {
+                                    HStack {
+                                        Text("Saved on this device").foregroundStyle(pal.green)
+                                        Spacer()
+                                        Button("Replace") { saved = false }.foregroundStyle(pal.blue)
+                                    }
+                                } else {
+                                    HStack {
+                                        SecureField("ot_…", text: $token).textInputAutocapitalization(.never).autocorrectionDisabled()
+                                        if !token.trimmingCharacters(in: .whitespaces).isEmpty {
+                                            Button("Save") { saveToken() }.font(.system(size: 15.5, weight: .semibold)).foregroundStyle(pal.blue)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Note(text: note ?? "Create it in OpenTodo: Settings → Integrations → API tokens → New token. The token stays in this device's keychain; paste it once on each device.")
+                    }
+                }
+                .padding(.bottom, 40)
+            }
+        }
+        .onDisappear(perform: saveURL)
+    }
+
+    private func field<C: View>(_ label: String, @ViewBuilder _ content: () -> C) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(label).font(.system(size: 12.5, weight: .semibold)).foregroundStyle(pal.muted)
+            content().font(.system(size: 16.5)).foregroundStyle(pal.ink)
+        }
+        .padding(.horizontal, 18).padding(.vertical, 11)
+    }
+
+    private func saveURL() {
+        let u = url.trimmingCharacters(in: .whitespaces).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        url = u.isEmpty || u.contains("://") ? u : "https://" + u
+        if url != Todo.server {
+            Todo.server = url
+            saved = Todo.hasToken
+        }
+    }
+
+    private func saveToken() {
+        saveURL()
+        Todo.saveToken(token.trimmingCharacters(in: .whitespacesAndNewlines))
+        token = ""
+        saved = Todo.hasToken
+        note = saved ? "OpenTodo token saved on this device" : "Token not saved"
     }
 }
 

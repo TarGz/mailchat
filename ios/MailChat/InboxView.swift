@@ -61,6 +61,7 @@ struct InboxView: View {
         case let .signature(email): SignatureEditor(email: email)
         case .appearance: AppearancePage()
         case .sync: SyncPage()
+        case .todo: TodoPage()
         case .notifications: NotificationsPage()
         case .blocked: BlockedPage()
         case let .person(addr): PersonPage(addr: addr)
