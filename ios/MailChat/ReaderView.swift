@@ -54,8 +54,8 @@ struct ReaderView: View {
 
     private var wide: Bool { size == .regular }
 
-    /// The switch shows only when the mail has both an HTML and a text part.
-    private var both: Bool { !(full?.html ?? "").isEmpty && !(full?.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    /// The switch shows for every mail with an HTML part: Text is its text part, or the HTML stripped.
+    private var both: Bool { !(full?.html ?? "").isEmpty }
 
     var body: some View {
         ZStack(alignment: .bottom) {
@@ -497,7 +497,7 @@ struct MailCard: View {
     @State private var downloading: Int?
 
     private var spam: Bool { m.folder == "spam" }
-    private var both: Bool { !(full?.html ?? "").isEmpty && !(full?.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    private var both: Bool { !(full?.html ?? "").isEmpty }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -729,6 +729,7 @@ struct ConversationBody: View {
     @State private var texts: [Int64: String] = [:]
     /// The mail whose original is shown in a sheet.
     @State private var original: Mail?
+    @AppStorage("plainText") private var plain = false
 
     var body: some View {
         VStack(spacing: 14) {
@@ -757,7 +758,16 @@ struct ConversationBody: View {
             NavigationStack {
                 ScrollView { MailCard(m: m, linked: false).padding(16) }
                     .background(pal.paper)
-                    .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Done") { original = nil } } }
+                    .toolbar {
+                        ToolbarItem(placement: .principal) {
+                            Picker("View", selection: $plain) {
+                                Text("HTML").tag(false)
+                                Text("Text").tag(true)
+                            }
+                            .pickerStyle(.segmented).frame(width: 140)
+                        }
+                        ToolbarItem(placement: .topBarTrailing) { Button("Done") { original = nil } }
+                    }
             }
         }
         .task(id: thread.map(\.id)) {
