@@ -360,6 +360,11 @@ struct App {
     todo_token_saved: Option<bool>,
     /// The Lofimail account was asked for its OpenTodo settings (once per sign-in).
     todo_asked: bool,
+    /// The token the server's new-mail listener runs with, if one runs.
+    listening: Option<String>,
+    /// Mail already announced, (mailbox, IMAP uid): the server's channel and this Mac's own
+    /// sync both see new mail, and whichever comes first shows the banner.
+    announced: std::collections::VecDeque<(String, u32)>,
     /// The signatures being edited in Settings → Accounts, by account, as text plus bold and links.
     sig_docs: HashMap<usize, sigedit::Doc>,
     /// Settings → Signatures: the editor, while open.
@@ -546,6 +551,8 @@ impl App {
             todo_token: String::new(),
             todo_token_saved: None,
             todo_asked: false,
+            listening: None,
+            announced: Default::default(),
             sig_docs: HashMap::new(),
             sig_sheet: None,
             avatars: avatars::Avatars::new(ctx.clone()),
@@ -1285,6 +1292,14 @@ impl App {
                 self.todo_asked = true;
                 cloud::opentodo(token, self.cfg.todo.opentodo_url.clone(), self.sync_tx.clone(), ctx.clone());
             }
+        }
+        // New mail from the server as soon as it fetches it, while signed in.
+        if self.listening != self.cloud_token {
+            match self.cloud_token.clone() {
+                Some(token) => cloud::listen(token, self.sync_tx.clone(), ctx.clone()),
+                None => cloud::stop_listening(),
+            }
+            self.listening = self.cloud_token.clone();
         }
         if !self.sync_started && self.cloud_creds_ready && self.real_mode() {
             self.sync_started = true;

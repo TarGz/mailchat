@@ -1,8 +1,17 @@
 // Lofimail version. Must match `version` in app/Cargo.toml, which the binary reads.
 // Every commit bumps both together and adds an entry at the top of CHANGELOG.
-const VERSION = "0.37.2";
+const VERSION = "0.38.0";
 
 const CHANGELOG = [
+  {
+    version: "0.38.0",
+    date: "2026-12-20",
+    changes: [
+      "Server: new GET /api/events tells signed-in apps about new mail as soon as the server fetches it",
+      "Mac: listens to the server and shows the new-mail banner without waiting for its own sync",
+      "Mac: one banner per mail, even when the server and the Mac's own sync both see it",
+    ],
+  },
   {
     version: "0.37.2",
     date: "2026-12-20",

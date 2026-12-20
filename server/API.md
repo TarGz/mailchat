@@ -232,6 +232,14 @@ server and in search. → `{"ok": true}`
 or Cc. `since`: the oldest of both, or null. Counts cover only the mail the server keeps
 (the sync window).
 
+## New mail, live
+
+`GET /api/events?after=N` waits up to 25 s and answers `{seq, mails: [{id, mailbox, uid, who, subject, kind}]}`:
+the account's new Inbox mail fetched after event N, or `mails: []` when none came. Without `after`
+(or with a number from before a server restart) it answers at once with the number to start from.
+Ask again with `after=seq` straight away. Kept in memory only: a restart forgets the last events.
+The Mac listens here while signed in and shows the banners; the iPhone gets APNs.
+
 ## To-do (OpenTodo)
 
 The account's OpenTodo server and token, shared by every device signed in to it. The token

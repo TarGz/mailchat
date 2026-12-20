@@ -268,6 +268,19 @@ impl App {
         }
     }
 
+    /// True the first time this mail (mailbox, IMAP uid) is announced, from either path.
+    fn first_announce(&mut self, mailbox: &str, uid: u32) -> bool {
+        let key = (mailbox.to_lowercase(), uid);
+        if self.announced.contains(&key) {
+            return false;
+        }
+        self.announced.push_back(key);
+        if self.announced.len() > 500 {
+            self.announced.pop_front();
+        }
+        true
+    }
+
     pub(super) fn sync_account(&mut self, ai: usize, ctx: &egui::Context) {
         let Some(acc) = self.cfg.accounts.get(ai).cloned() else { return };
         if matches!(self.acct_status.get(&acc.email), Some(AcctStatus::Syncing)) {
@@ -467,7 +480,10 @@ impl App {
             if spam {
                 to_spam.push(m.id);
             } else if m.unread && (!self.cfg.notify.primary_only || m.bucket == Bucket::Primary) {
-                fresh.push((m.from_name.clone(), m.subject.clone()));
+                // Not if the server's channel showed it already.
+                if m.uid.map_or(true, |u| self.first_announce(email, u)) {
+                    fresh.push((m.from_name.clone(), m.subject.clone()));
+                }
             }
             self.msgs.push(m);
             new += 1;
@@ -682,6 +698,30 @@ impl App {
                 self.todo_token_saved = None;
                 let _ = self.save_cfg();
                 self.toast(t, "Signed out of Lofimail: sign in again", None);
+            }
+            CloudEvent::NewMail(mails) => {
+                let n = &self.cfg.notify;
+                let (on, sound, primary_only) = (n.on, n.sound, n.primary_only);
+                let mut items: Vec<(String, String)> = Vec::new();
+                for (mailbox, uid, who, subject, kind) in &mails {
+                    // Not if this Mac's own sync showed it already.
+                    if (!primary_only || kind == "people") && self.first_announce(mailbox, *uid) {
+                        items.push((who.clone(), subject.clone()));
+                    }
+                }
+                if on && !items.is_empty() {
+                    crate::notify::announce(&items, sound);
+                }
+                // And the mail itself, now rather than at the next sync.
+                let mut boxes: Vec<usize> = mails
+                    .iter()
+                    .filter_map(|(mailbox, ..)| self.cfg.accounts.iter().position(|a| a.email.eq_ignore_ascii_case(mailbox)))
+                    .collect();
+                boxes.sort();
+                boxes.dedup();
+                for ai in boxes {
+                    self.sync_account(ai, ctx);
+                }
             }
             CloudEvent::OpenTodo { url, has_token } => {
                 if !url.is_empty() && url != self.cfg.todo.opentodo_url {

@@ -211,7 +211,7 @@ fn fetch_folder(app: &App, id: i64, s: &mut Session, folder: &str, name: &str, o
     // Only new Inbox mail notifies, and not on the first fetch, which brings old mail.
     let notifies = folder == "inbox" && !known.is_empty();
     let blocked = blocked_of(&app.db.lock().unwrap(), id);
-    let mut fresh: Vec<(i64, String, String, &str)> = Vec::new();
+    let mut fresh: Vec<(i64, String, String, &str, u32)> = Vec::new();
     for chunk in missing.chunks(50) {
         let set = chunk.iter().map(|u| u.to_string()).collect::<Vec<_>>().join(",");
         let fetches = s.uid_fetch(set, "(UID FLAGS INTERNALDATE BODY.PEEK[])").map_err(|e| format!("Download failed: {e}"))?;
@@ -236,7 +236,7 @@ fn fetch_folder(app: &App, id: i64, s: &mut Session, folder: &str, name: &str, o
             added += n;
             if n > 0 && notifies && m.unread && m.date > crate::db::now() - 86400 && !blocked.contains(&m.from_addr) {
                 let who = if m.from_name.trim().is_empty() { m.from_addr.clone() } else { m.from_name.clone() };
-                fresh.push((db.last_insert_rowid(), who, m.subject.clone(), crate::push::category(&m.from_addr, &m.subject)));
+                fresh.push((db.last_insert_rowid(), who, m.subject.clone(), crate::push::category(&m.from_addr, &m.subject), m.uid));
             }
         }
     }
@@ -301,11 +301,26 @@ pub fn poll_forever(app: App, every: std::time::Duration) {
 
 /// New mail: a notification on each iPhone of the mailbox's owner, for the kinds it chose
 /// (people by default). More than three at once: one notification that says how many.
-fn notify(app: &App, mailbox: i64, fresh: Vec<(i64, String, String, &str)>) {
-    let Some(push) = app.push.as_ref() else { return };
+fn notify(app: &App, mailbox: i64, fresh: Vec<(i64, String, String, &str, u32)>) {
     if fresh.is_empty() {
         return;
     }
+    // The apps that listen (the Mac) hear it at once, whatever APNs does.
+    {
+        let (user, email) = {
+            let db = app.db.lock().unwrap();
+            db.query_row("SELECT user_id, email FROM mailboxes WHERE id = ?1", [mailbox], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))
+                .unwrap_or((0, String::new()))
+        };
+        if user != 0 {
+            let mails = fresh
+                .iter()
+                .map(|(id, who, subject, kind, uid)| serde_json::json!({ "id": id, "mailbox": email, "uid": uid, "who": who, "subject": subject, "kind": kind }))
+                .collect();
+            app.events.publish(user, mails);
+        }
+    }
+    let Some(push) = app.push.as_ref() else { return };
     let (email, devices) = {
         let db = app.db.lock().unwrap();
         let email: String = db.query_row("SELECT email FROM mailboxes WHERE id = ?1", [mailbox], |r| r.get(0)).unwrap_or_default();
@@ -316,7 +331,7 @@ fn notify(app: &App, mailbox: i64, fresh: Vec<(i64, String, String, &str)>) {
         (email, devices)
     };
     for (token, env, kinds) in devices {
-        let wanted: Vec<&(i64, String, String, &str)> = fresh.iter().filter(|f| kinds.split(',').any(|k| k == f.3)).collect();
+        let wanted: Vec<&(i64, String, String, &str, u32)> = fresh.iter().filter(|f| kinds.split(',').any(|k| k == f.3)).collect();
         if wanted.is_empty() {
             continue;
         }
@@ -330,7 +345,7 @@ fn notify(app: &App, mailbox: i64, fresh: Vec<(i64, String, String, &str)>) {
         } else {
             wanted
                 .iter()
-                .map(|(id, who, subject, _)| crate::push::Alert {
+                .map(|(id, who, subject, _, _)| crate::push::Alert {
                     title: who.clone(),
                     body: if subject.trim().is_empty() { "(no subject)".into() } else { subject.clone() },
                     thread: email.clone(),

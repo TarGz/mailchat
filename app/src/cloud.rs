@@ -27,6 +27,67 @@ pub enum CloudEvent {
     /// Settings → To-do saved in the account (with a token or not), or why not.
     /// has_token: whether the account still holds a token (a new address drops it).
     OpenTodoSaved { with_token: bool, result: Result<bool, String> },
+    /// New mail the server just fetched: (mailbox, IMAP uid, sender, subject, kind: people/orders/others).
+    NewMail(Vec<(String, u32, String, String, String)>),
+}
+
+/// Bumped to stop the listener: a listener whose number is no longer this one ends.
+static LISTEN_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// When the server last answered the listener (Unix time).
+static LISTEN_OK: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+
+pub fn stop_listening() {
+    LISTEN_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    LISTEN_OK.store(0, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Listen to the server for new mail, until stop_listening or sign-out. The server answers
+/// at once when mail comes, or empty after 25 s; on an error, wait and try again, slower each time.
+pub fn listen(token: String, tx: Sender<SyncEvent>, ctx: eframe::egui::Context) {
+    use std::sync::atomic::Ordering::SeqCst;
+    let gen = LISTEN_GEN.fetch_add(1, SeqCst) + 1;
+    std::thread::spawn(move || {
+        let auth = format!("Bearer {token}");
+        let Ok(tls) = native_tls::TlsConnector::new() else { return };
+        let a = ureq::AgentBuilder::new().tls_connector(std::sync::Arc::new(tls)).timeout(std::time::Duration::from_secs(80)).build();
+        let mut after: Option<u64> = None;
+        let mut pause = 5;
+        while LISTEN_GEN.load(SeqCst) == gen {
+            let url = match after {
+                Some(n) => format!("{SERVER}/api/events?after={n}"),
+                None => format!("{SERVER}/api/events"),
+            };
+            match call(a.get(&url).set("Authorization", &auth), None) {
+                Ok(v) => {
+                    if LISTEN_GEN.load(SeqCst) != gen {
+                        return;
+                    }
+                    LISTEN_OK.store(chrono::Utc::now().timestamp(), SeqCst);
+                    pause = 5;
+                    let s = |m: &Value, k: &str| m[k].as_str().unwrap_or_default().to_string();
+                    let mails: Vec<(String, u32, String, String, String)> = v["mails"]
+                        .as_array()
+                        .map(|l| l.iter().map(|m| (s(m, "mailbox"), m["uid"].as_u64().unwrap_or(0) as u32, s(m, "who"), s(m, "subject"), s(m, "kind"))).collect())
+                        .unwrap_or_default();
+                    after = v["seq"].as_u64().or(after);
+                    if !mails.is_empty() {
+                        let _ = tx.send(SyncEvent::Cloud(CloudEvent::NewMail(mails)));
+                        ctx.request_repaint();
+                    }
+                }
+                Err((401, _)) => {
+                    LISTEN_OK.store(0, SeqCst);
+                    return;
+                }
+                Err((code, e)) => {
+                    LISTEN_OK.store(0, SeqCst);
+                    eprintln!("[listen] {code} {e}: trying again in {pause} s");
+                    std::thread::sleep(std::time::Duration::from_secs(pause));
+                    pause = (pause * 2).min(120);
+                }
+            }
+        }
+    });
 }
 
 /// The account's OpenTodo settings. A token this Mac kept in its keychain before 0.37 goes to

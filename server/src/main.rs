@@ -10,6 +10,7 @@ mod actions;
 mod calendar;
 mod crypto;
 mod db;
+mod events;
 mod fetch;
 mod mail;
 mod push;
@@ -30,6 +31,7 @@ pub struct App {
     pub key: Arc<crypto::Key>,
     pub invite: Option<String>,
     pub push: Option<Arc<push::Apns>>,
+    pub events: Arc<events::Events>,
 }
 
 type Res = Result<Json<Value>, (StatusCode, Json<Value>)>;
@@ -582,6 +584,7 @@ fn router(app: App) -> Router {
         .route("/api/devices/:token", delete(remove_device))
         .route("/api/integrations/opentodo", get(todo::get).put(todo::put).delete(todo::delete))
         .route("/api/todo", post(todo::add))
+        .route("/api/events", get(events::wait))
         .with_state(app)
 }
 
@@ -602,7 +605,7 @@ async fn main() {
     }
     let push = push::Apns::from_env().map(Arc::new);
     println!("{}", if push.is_some() { "Notifications on (APNs)" } else { "APNS_KEY_PATH, APNS_KEY_ID or APNS_TEAM_ID not set: no notifications" });
-    let app = App { db: Arc::new(Mutex::new(conn)), key: Arc::new(key), invite, push };
+    let app = App { db: Arc::new(Mutex::new(conn)), key: Arc::new(key), invite, push, events: Arc::new(events::Events::new()) };
 
     let poller = app.clone();
     std::thread::spawn(move || fetch::poll_forever(poller, std::time::Duration::from_secs(60)));
@@ -627,6 +630,7 @@ mod tests {
             key: std::sync::Arc::new(super::crypto::load_key(&dir).unwrap()),
             invite: None,
             push: None,
+            events: std::sync::Arc::new(super::events::Events::new()),
         };
         let _ = super::router(app);
         let _ = std::fs::remove_dir_all(&dir);
