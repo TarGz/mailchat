@@ -14,12 +14,50 @@ use std::time::Duration;
 
 use block2::RcBlock;
 use objc2::rc::Retained;
-use objc2::runtime::Bool;
-use objc2_foundation::{NSBundle, NSError, NSString};
+use objc2::runtime::{Bool, NSObject, NSObjectProtocol, ProtocolObject};
+use objc2::{define_class, msg_send, MainThreadOnly};
+use objc2_foundation::{MainThreadMarker, NSBundle, NSError, NSString};
 use objc2_user_notifications::{
-    UNAuthorizationOptions, UNAuthorizationStatus, UNMutableNotificationContent,
-    UNNotificationRequest, UNNotificationSettings, UNNotificationSound, UNUserNotificationCenter,
+    UNAuthorizationOptions, UNAuthorizationStatus, UNMutableNotificationContent, UNNotification,
+    UNNotificationPresentationOptions, UNNotificationRequest, UNNotificationSettings, UNNotificationSound,
+    UNUserNotificationCenter, UNUserNotificationCenterDelegate,
 };
+
+// Without a delegate, macOS drops every banner while Lofimail is the front app: no error,
+// nothing in Notification Center. The delegate answers "show it anyway".
+define_class!(
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "LofimailNotificationDelegate"]
+    struct Delegate;
+
+    unsafe impl NSObjectProtocol for Delegate {}
+
+    unsafe impl UNUserNotificationCenterDelegate for Delegate {
+        #[unsafe(method(userNotificationCenter:willPresentNotification:withCompletionHandler:))]
+        fn will_present(
+            &self,
+            _center: &UNUserNotificationCenter,
+            _notification: &UNNotification,
+            handler: &block2::DynBlock<dyn Fn(UNNotificationPresentationOptions)>,
+        ) {
+            handler.call((UNNotificationPresentationOptions::Banner
+                | UNNotificationPresentationOptions::List
+                | UNNotificationPresentationOptions::Sound,));
+        }
+    }
+);
+
+/// Set the delegate once. The center holds it weakly, so it is kept for the app's life.
+fn install_delegate(c: &UNUserNotificationCenter) {
+    static DONE: std::sync::Once = std::sync::Once::new();
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    DONE.call_once(|| {
+        let d: Retained<Delegate> = unsafe { msg_send![Delegate::alloc(mtm), init] };
+        c.setDelegate(Some(ProtocolObject::from_ref(&*d)));
+        std::mem::forget(d);
+    });
+}
 
 /// What macOS says about us, which is not the same as what our own setting says.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -61,6 +99,7 @@ pub fn request() {
         eprintln!("[notify] no bundle identifier: running outside Lofimail.app, nothing to register");
         return;
     };
+    install_delegate(&c);
     eprintln!("[notify] asking macOS, bundle {:?}, path {:?}", bundle_id(), bundle_path());
     let opts = UNAuthorizationOptions::Alert | UNAuthorizationOptions::Sound | UNAuthorizationOptions::Badge;
     let block = RcBlock::new(|granted: Bool, err: *mut NSError| {
@@ -118,6 +157,7 @@ fn post(title: &str, body: &str, sound: bool) {
         eprintln!("[notify] not bundled, banner dropped: {title}");
         return;
     };
+    install_delegate(&c);
     let content = UNMutableNotificationContent::new();
     unsafe {
         content.setTitle(&NSString::from_str(title));
@@ -154,4 +194,9 @@ pub fn announce(items: &[(String, String)], sound: bool) {
             post(&format!("{n} new messages"), &who.join(", "), sound);
         }
     }
+}
+
+/// A banner on demand, to check that macOS shows them.
+pub fn test_banner(sound: bool) {
+    post("Lofimail", "Test banner: notifications work.", sound);
 }

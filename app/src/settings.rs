@@ -2001,6 +2001,7 @@ impl App {
         self.section(ui, "Permission");
         let mut ask = false;
         let mut open = false;
+        let mut test = false;
         card(pal, ui, |ui| {
             let (dot, _) = match st {
                 crate::notify::Status::Authorized => (pal.green, ()),
@@ -2020,8 +2021,14 @@ impl App {
                 if !matches!(st, crate::notify::Status::Unbundled) {
                     open = ui.button("Open System Settings").clicked();
                 }
+                if matches!(st, crate::notify::Status::Authorized) {
+                    test = ui.button("Send Test Banner").clicked();
+                }
             });
         });
+        if test {
+            crate::notify::test_banner(self.cfg.notify.sound);
+        }
         if ask {
             crate::notify::request();
             self.notify_status = None;
