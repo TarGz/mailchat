@@ -1,8 +1,22 @@
 // Lofimail version. Must match `version` in app/Cargo.toml, which the binary reads.
 // Every commit bumps both together and adds an entry at the top of CHANGELOG.
-const VERSION = "0.39.0";
+const VERSION = "0.40.0";
 
 const CHANGELOG = [
+  {
+    version: "0.40.0",
+    date: "2026-12-20",
+    changes: [
+      "Home: Read and Archived folded at the bottom of the screen, pushed down when new mail fills it",
+      "iPhone/iPad: swipe a mail right for Archive or Spam, left for Read (Unread on a read mail)",
+      "iPhone/iPad: swipe the Read row right to archive all of it, left to mark it all unread",
+      "Everything read: Read stays folded at the bottom instead of opening big",
+      "In a mail (iPhone, iPad, Mac): swipe right archives, swipe left keeps it in Read; both open the next mail",
+      "Mac: mouse over a mail shows Read first; mouse over Read shows Archive all and All unread",
+      "Mac: ⌘R checks for new mail everywhere (Reply has no shortcut)",
+      "Design: FigCraft mockup of the Read and Archived home (iPhone, iPad, Mac)",
+    ],
+  },
   {
     version: "0.39.0",
     date: "2026-12-20",

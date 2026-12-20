@@ -1,7 +1,8 @@
 //! Reader gestures, tried out in examples/swipe_lab.rs.
 //!
-//! - Swipe left: Archive (the green band shows on the right).
-//! - Swipe right: Spam (the red band shows on the left).
+//! - Swipe right: Archive (the dark band shows on the left).
+//! - Swipe left: Read, the mail stays in Read (the green band shows on the right).
+//! - Both bring the next message.
 //! - ⌘ + scroll down: the next message. ⌘ + scroll up: the previous one. From anywhere in the
 //!   message: plain scrolling only reads, it never changes message.
 //!
@@ -15,13 +16,12 @@ use eframe::egui::{self, Align2, Color32, FontId, Painter, Pos2, Rect, Rounding,
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-const T_ARCHIVE: f32 = 110.0;
-const T_SPAM: f32 = 140.0;
+const T_SIDE: f32 = 110.0;
 const T_PULL: f32 = 160.0;
 const WHEEL_IDLE: f64 = 0.32;
 /// How much of the movement still moves the card past the threshold.
 const RESIST: f32 = 0.75;
-pub const SPAM_RED: Color32 = Color32::from_rgb(0xD9, 0x3A, 0x3A);
+const ARCHIVE_INK: Color32 = Color32::from_rgb(0x1C, 0x1C, 0x1E);
 
 // NSEventPhase
 const P_BEGAN: u64 = 1;
@@ -44,7 +44,7 @@ pub struct Ev {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Out {
     Archive,
-    Spam,
+    Read,
     Next,
     Prev,
 }
@@ -60,9 +60,9 @@ enum Axis {
 enum Zone {
     None,
     PreLeft,
-    Archive,
+    Read,
     PreRight,
-    Spam,
+    Archive,
 }
 
 /// What the reader knows this frame.
@@ -71,7 +71,7 @@ pub struct Ctx<'a> {
     pub next: Option<&'a str>,
     pub prev: Option<&'a str>,
     pub allow_archive: bool,
-    pub allow_spam: bool,
+    pub allow_read: bool,
     /// A menu, a popup or a dialog is over the reader.
     pub covered: bool,
 }
@@ -94,7 +94,7 @@ pub struct Swipe {
     pop: f32,
     pending: Option<Out>,
     allow_archive: bool,
-    allow_spam: bool,
+    allow_read: bool,
     next_subject: String,
     prev_subject: String,
 
@@ -133,7 +133,7 @@ impl Swipe {
             pop: 0.0,
             pending: None,
             allow_archive: true,
-            allow_spam: true,
+            allow_read: true,
             next_subject: String::new(),
             prev_subject: String::new(),
             dx: 0.0,
@@ -169,8 +169,8 @@ impl Swipe {
     pub fn enter(&mut self, out: Out, card_w: f32) {
         self.reset();
         match out {
-            Out::Archive => self.dx = card_w + 80.0,
-            Out::Spam => self.dx = -(card_w + 80.0),
+            Out::Archive => self.dx = -(card_w + 80.0),
+            Out::Read => self.dx = card_w + 80.0,
             Out::Next => self.dy = 90.0,
             Out::Prev => self.dy = -90.0,
         }
@@ -194,7 +194,7 @@ impl Swipe {
         self.shown = true;
         self.active.store(!r.covered, Ordering::Relaxed);
         self.allow_archive = r.allow_archive;
-        self.allow_spam = r.allow_spam;
+        self.allow_read = r.allow_read;
         self.next_subject = r.next.unwrap_or_default().to_string();
         self.prev_subject = r.prev.unwrap_or_default().to_string();
         let (now, dt) = ctx.input(|i| (i.time, i.stable_dt.min(0.05)));
@@ -239,16 +239,16 @@ impl Swipe {
     }
 
     fn resist(&self, v: f32) -> f32 {
-        let lim = if v < 0.0 { T_ARCHIVE } else { T_SPAM } + 30.0;
+        let lim = T_SIDE + 30.0;
         let a = v.abs();
         v.signum() * if a <= lim { a } else { lim + (a - lim) * RESIST }
     }
 
     fn zone_of(&self, v: f32) -> Zone {
         if v < 0.0 {
-            if self.allow_archive && -v >= T_ARCHIVE { Zone::Archive } else { Zone::PreLeft }
+            if self.allow_read && -v >= T_SIDE { Zone::Read } else { Zone::PreLeft }
         } else if v > 0.0 {
-            if self.allow_spam && v >= T_SPAM { Zone::Spam } else { Zone::PreRight }
+            if self.allow_archive && v >= T_SIDE { Zone::Archive } else { Zone::PreRight }
         } else {
             Zone::None
         }
@@ -267,7 +267,7 @@ impl Swipe {
         self.dx_target = self.dx;
         let z = self.zone_of(self.raw);
         if z != self.zone {
-            if matches!(z, Zone::Archive | Zone::Spam) {
+            if matches!(z, Zone::Read | Zone::Archive) {
                 #[cfg(target_os = "macos")]
                 mac::haptic();
                 self.pop = 1.0;
@@ -298,12 +298,12 @@ impl Swipe {
                 self.raw = 0.0;
                 self.dx_target = 0.0;
                 match self.zone_of(v) {
-                    Zone::Archive => {
-                        self.pending = Some(Out::Archive);
+                    Zone::Read => {
+                        self.pending = Some(Out::Read);
                         self.dx_target = -(card_w + 80.0);
                     }
-                    Zone::Spam => {
-                        self.pending = Some(Out::Spam);
+                    Zone::Archive => {
+                        self.pending = Some(Out::Archive);
                         self.dx_target = card_w + 80.0;
                     }
                     _ => {}
@@ -389,14 +389,14 @@ impl Swipe {
         }
         let z = match self.pending {
             Some(Out::Archive) => Zone::Archive,
-            Some(Out::Spam) => Zone::Spam,
+            Some(Out::Read) => Zone::Read,
             _ if self.raw != 0.0 => self.zone_of(self.raw),
             // Coming back: the band stays grey.
             _ => if self.dx < 0.0 { Zone::PreLeft } else { Zone::PreRight },
         };
         let (fill, fg) = match z {
-            Zone::Archive => (green, Color32::WHITE),
-            Zone::Spam => (SPAM_RED, Color32::WHITE),
+            Zone::Read => (green, Color32::WHITE),
+            Zone::Archive => (ARCHIVE_INK, Color32::WHITE),
             _ => (faint, muted),
         };
         p.rect_filled(card, Rounding::same(18.0), fill);
@@ -406,7 +406,7 @@ impl Swipe {
         let cx = if self.dx < 0.0 { card.right() - off } else { card.left() + off };
         let fg = fg.gamma_multiply((a / 24.0).min(1.0));
         let c = Pos2::new(cx, card.center().y.min(card.top() + 220.0));
-        let (icon, label) = if self.dx < 0.0 { (Icon::Archive, "Archive") } else { (Icon::Spam, "Spam") };
+        let (icon, label) = if self.dx < 0.0 { (Icon::CheckCircle, "Read · next") } else { (Icon::Archive, "Archive") };
         let sc = 1.0 + 0.28 * (self.pop * std::f32::consts::PI).sin().max(0.0);
         if fill != faint {
             p.circle_filled(c, 24.0 * sc, Color32::from_white_alpha(50));

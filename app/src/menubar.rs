@@ -106,9 +106,10 @@ pub fn install(ctx: eframe::egui::Context, tx: Sender<MenuAction>) -> Option<Men
         "Message",
         true,
         &[
-            &item("check_mail", "Check for New Mail", acc(cmd | Modifiers::SHIFT, Code::KeyN)),
+            // ⌘R syncs, wherever you are: Reply is a double press of ⌥, or R.
+            &item("check_mail", "Check for New Mail", acc(cmd, Code::KeyR)),
             &PredefinedMenuItem::separator(),
-            &item("reply", "Reply", acc(cmd, Code::KeyR)),
+            &item("reply", "Reply", None),
             &item("reply_all", "Reply All", acc(cmd | Modifiers::SHIFT, Code::KeyR)),
             &item("forward", "Forward", acc(cmd | Modifiers::SHIFT, Code::KeyF)),
             &PredefinedMenuItem::separator(),

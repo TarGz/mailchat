@@ -14,6 +14,8 @@ struct WideHome: View {
     let reload: () async -> Void
     @State private var unreadOnly = false
     @State private var menuOpen = false
+    @State private var archivedOpen = false
+    @State private var dock: CGFloat = 0
 
     private static let tabs: [(Tab, String, String)] = [(.today, "Today", "clock"), (.people, "People", "person"), (.orders, "Orders", "bag"), (.others, "Others", "doc"), (.starred, "Starred", "star")]
 
@@ -143,7 +145,7 @@ struct WideHome: View {
         let inFolder = store.folder != "inbox"
         let unread = inFolder ? all.filter { !unreadOnly || $0.unread } : all.filter(\.unread)
         let read = inFolder || unreadOnly ? [] : all.filter { !$0.unread }
-        let openRead = fold || unread.isEmpty
+        let archived = inFolder || unreadOnly || tab == .starred ? [] : store.archived
         return List {
             if store.mailboxes.isEmpty && !store.loading && store.error == nil {
                 VStack(spacing: 0) {
@@ -158,45 +160,28 @@ struct WideHome: View {
                            text: store.error ?? "")
                     .frame(maxWidth: .infinity)
                     .wideRow().listRowBackground(Color.clear)
-            } else if unread.isEmpty && read.isEmpty {
+            } else if unread.isEmpty {
                 EmptyState(icon: tab == .starred ? "star" : "checkmark",
-                           title: store.loading ? "Loading…" : (store.error != nil ? "Couldn't load your mail" : (tab == .starred ? "No starred mail" : "All done")),
-                           text: store.error ?? (tab == .starred ? "Star a mail to keep it here." : "Nothing left here."))
+                           title: store.loading ? "Loading…" : (store.error != nil ? "Couldn't load your mail" : (tab == .starred ? "No starred mail" : "All caught up")),
+                           text: store.error ?? (tab == .starred ? "Star a mail to keep it here." : "Nothing new."))
                     .frame(maxWidth: .infinity)
                     .wideRow().listRowBackground(Color.clear)
             }
             ForEach(Array(unread.enumerated()), id: \.element.id) { k, m in
                 row(m, all, narrow, first: k == 0, last: k == unread.count - 1)
             }
-            if !read.isEmpty {
-                if !unread.isEmpty { Color.clear.frame(height: 14).wideRow().listRowBackground(Color.clear) }
-                Button { withAnimation(.snappy) { fold.toggle() } } label: {
-                    HStack(spacing: 12) {
-                        Image(systemName: "checkmark.circle.fill").font(.system(size: 15)).foregroundStyle(pal.green)
-                        Text("Already read").fontWeight(.semibold).foregroundStyle(pal.ink)
-                        Text("\(read[0].who)\(read.count > 1 ? " and others" : "") · \(read.count) message\(read.count > 1 ? "s" : "")")
-                            .foregroundStyle(pal.muted).lineLimit(1)
-                        Spacer()
-                        Image(systemName: "chevron.down").font(.system(size: 11, weight: .bold)).foregroundStyle(pal.ink)
-                            .frame(width: 26, height: 26).background(pal.faint, in: Circle())
-                            .rotationEffect(.degrees(openRead ? 180 : 0))
-                    }
-                    .font(.system(size: 14.5)).padding(.horizontal, 18).frame(height: 50).contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .wideRow()
-                .listRowBackground(card(first: true, last: !openRead))
-                if openRead {
-                    ForEach(Array(read.enumerated()), id: \.element.id) { k, m in
-                        row(m, all, narrow, first: false, last: k == read.count - 1)
-                    }
+            if !read.isEmpty || !archived.isEmpty {
+                DockSpace(height: dock + 14)
+                HomeFolds(read: read, archived: archived, readOpen: $fold, archivedOpen: $archivedOpen, radius: 18) { m, last in
+                    row(m, read.contains { $0.id == m.id } ? all : archived, narrow, first: false, last: last)
                 }
             }
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
-        .contentMargins(.bottom, 40, for: .scrollContent)
+        .contentMargins(.bottom, 24, for: .scrollContent)
         .environment(\.defaultMinListRowHeight, 0)
+        .docking($dock)
         .refreshable { await reload() }
     }
 

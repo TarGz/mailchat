@@ -1,7 +1,8 @@
 import QuickLook
 import SwiftUI
 
-/// An open mail (or conversation). Swipe left: archive, then the next mail. Swipe right: spam.
+/// An open mail (or conversation). Swipe right: archive, then the next mail. Swipe left: keep it
+/// in Read, then the next mail.
 /// Keep scrolling past the end: the next mail; after the last one, back to the list.
 struct ReaderView: View {
     @Environment(Session.self) private var session
@@ -211,7 +212,7 @@ struct ReaderView: View {
                     if abs(v.translation.width) > abs(v.translation.height) * 1.3 { drag = v.translation.width }
                 }
                 .onEnded { _ in
-                    if drag < -go { leave(.archive) } else if drag > go { leave(.spam) } else { withAnimation(.spring(duration: 0.3)) { drag = 0 } }
+                    if drag > go { leave(.archive) } else if drag < -go { leave(.keep) } else { withAnimation(.spring(duration: 0.3)) { drag = 0 } }
                 }
         )
     }
@@ -220,9 +221,9 @@ struct ReaderView: View {
         let k = min(1, abs(drag) / go)
         let hit = abs(drag) > go
         return HStack {
-            edge("xmark.octagon", "Spam", pal.red, pal.redBg, hit).opacity(drag > 0 ? k : 0)
+            edge("archivebox", "Archive", pal.ink, pal.soft, hit).opacity(drag > 0 ? k : 0)
             Spacer()
-            edge("archivebox", "Archive", pal.green, pal.greenBg, hit).opacity(drag < 0 ? k : 0)
+            edge("checkmark", "Read · next", pal.green, pal.greenBg, hit).opacity(drag < 0 ? k : 0)
         }
         .allowsHitTesting(false)
         .frame(maxHeight: .infinity)
@@ -428,17 +429,19 @@ struct ReaderView: View {
 
     // MARK: actions
 
-    private enum Leave { case archive, spam, notSpam, trash, snooze(Date) }
+    private enum Leave { case archive, keep, spam, notSpam, trash, snooze(Date) }
 
     private func leave(_ how: Leave) {
         guard let m = store.mail(id) else { return }
         let n = next
-        let right: Bool = if case .spam = how { true } else { false }
+        // Archive flies right, as the swipe that does it; everything else flies left.
+        let right: Bool = if case .archive = how { true } else { false }
         withAnimation(.easeIn(duration: 0.22)) { drag = right ? 600 : -600 }
         Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(220))
             switch how {
             case .archive: store.archive(m, token: session.token)
+            case .keep: store.setRead(m, true, token: session.token)
             case .spam: store.spam(m, token: session.token)
             case .notSpam: store.notSpam(m, token: session.token)
             case .trash: store.trash(m, token: session.token)

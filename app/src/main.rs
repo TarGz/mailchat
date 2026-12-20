@@ -181,6 +181,8 @@ enum UndoAction {
     Restore(Vec<(usize, Msg)>),
     /// Put the unread flag back on exactly these, locally and on the server.
     SetUnread(Vec<usize>),
+    /// Put the read flag back on exactly these (Undo of "All unread").
+    SetRead(Vec<usize>),
     CancelSend(usize),
 }
 
@@ -262,6 +264,10 @@ struct App {
     /// The background in use this frame, worked out from cfg.appearance and the system theme.
     background: Background,
     show_read_today: bool,
+    /// The Archived fold of the home, open.
+    archived_open: bool,
+    /// The height the Read and Archived folds took last frame, to keep them at the bottom.
+    folds_h: f32,
     compact: bool,
     unread_only: bool,
     trial_started: DateTime<Local>,
@@ -371,7 +377,7 @@ struct App {
     sig_sheet: Option<settings::SigSheet>,
     /// Sender photos and company logos.
     avatars: avatars::Avatars,
-    /// Reader gestures: swipe left archives, swipe right marks as spam, ⌘ + scroll opens the next or previous.
+    /// Reader gestures: swipe right archives, swipe left keeps it in Read, ⌘ + scroll opens the next or previous.
     swipe: swipe::Swipe,
     /// (account, folder, id there) of messages with a read/star/move change on its way.
     pending_flags: std::collections::HashSet<(String, String, u32)>,
@@ -488,6 +494,8 @@ impl App {
             settings_open: false,
             background: Background::LightGray,
             show_read_today: false,
+            archived_open: false,
+            folds_h: 0.0,
             compact: false,
             unread_only: false,
             trial_started: now - Duration::hours(30),
@@ -930,6 +938,9 @@ impl App {
             }
             UndoAction::SetUnread(ids) => {
                 self.set_unread(&ids, true);
+            }
+            UndoAction::SetRead(ids) => {
+                self.set_unread(&ids, false);
             }
             UndoAction::CancelSend(id) => {
                 if let Some(p) = self.outbox.iter().position(|o| o.id == id && !o.sending) {
@@ -1725,13 +1736,15 @@ impl App {
         ui.add_space(14.0);
 
         let (rows, read) = self.rows(now);
+        let archived = self.archived_fold(now);
+        let view_h = ui.available_height();
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(&mut ui, |ui| {
+            let top = ui.cursor().top();
             if rows.is_empty() {
                 egui::Frame::none().fill(pal.card).rounding(18.0).shadow(soft_shadow()).inner_margin(egui::Margin::symmetric(24.0, 28.0)).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     let (title, sub) = match self.view {
-                        View::Today if !read.is_empty() => ("No unread mail left today.", "Read mail is folded below."),
-                        View::Bucket(_) if !read.is_empty() => ("Everything is read", "Read mail is folded below."),
+                        View::Today | View::Bucket(_) if !read.is_empty() || !archived.is_empty() => ("All caught up", "Nothing new."),
                         View::Today => ("No mail today", "Earlier mail is still available in People, Orders, and Others."),
                         View::Snoozed => ("Nothing snoozed", "Messages you snooze will wait here until they return to your inbox."),
                         _ => ("Everything is read", "Nothing here right now."),
@@ -1749,9 +1762,18 @@ impl App {
                     }
                 });
             }
-            if !read.is_empty() {
-                ui.add_space(12.0);
-                self.already_read(ui, &read, t);
+            if !read.is_empty() || !archived.is_empty() {
+                // Read and Archived sit at the bottom of the window while there is room, and go
+                // down with the list when the new mail fills it.
+                let used = ui.cursor().top() - top;
+                ui.add_space((view_h - used - self.folds_h - 30.0).max(12.0));
+                let start = ui.cursor().top();
+                self.home_folds(ui, &read, &archived, t);
+                let h = ui.cursor().top() - start;
+                if (h - self.folds_h).abs() > 0.5 {
+                    self.folds_h = h;
+                    ui.ctx().request_repaint();
+                }
             }
             ui.add_space(30.0);
         });
@@ -2543,17 +2565,22 @@ impl App {
         }
         p.galley(pos2(sx, cy - g.size().y / 2.0), g, pal.ink);
 
-        // Hover actions, over the right end of the row: the five things done without opening
+        // Hover actions, over the right end of the row: the six things done without opening
         // a message. Painted after the subject so the pill covers it rather than fighting it.
         let mut acted = false;
         if over {
             let bw = 30.0;
-            let w = 5.0 * bw + 10.0;
+            let w = 6.0 * bw + 10.0;
             let pill = Rect::from_min_size(pos2(rect.right() - 18.0 - w, cy - 16.0), vec2(w, 32.0));
             p.rect_filled(pill, 16.0, pal.card);
             p.rect_stroke(pill, 16.0, Stroke::new(1.0, pal.faint));
             let mut bar = ui.child_ui(pill.shrink2(vec2(5.0, 1.0)), egui::Layout::left_to_right(egui::Align::Center), None);
             bar.spacing_mut().item_spacing.x = 0.0;
+            let (read_icon, read_tip) = if m.unread { (Icon::CheckCircle, "Read") } else { (Icon::Mail, "Mark as unread") };
+            if row_action(&mut bar, pal, read_icon, bw).on_hover_text(read_tip).clicked() {
+                self.set_unread(&[id], !m.unread);
+                acted = true;
+            }
             if row_action(&mut bar, pal, Icon::Archive, bw).on_hover_text("Archive").clicked() {
                 self.move_to(id, Folder::Archive, t);
                 acted = true;
@@ -2582,46 +2609,145 @@ impl App {
         }
     }
 
-    fn already_read(&mut self, ui: &mut Ui, read: &[usize], t: f64) {
+    /// The Archived fold's mail: archived mail of this tab (Today: received today), newest first.
+    fn archived_fold(&self, now: DateTime<Local>) -> Vec<usize> {
+        if self.unread_only {
+            return vec![];
+        }
+        let keep: Box<dyn Fn(&Msg) -> bool> = match self.view {
+            View::Today => Box::new(move |m: &Msg| m.received.date_naive() == now.date_naive()),
+            View::Bucket(b) => Box::new(move |m: &Msg| m.bucket == b),
+            _ => return vec![],
+        };
+        self.list(View::Archive, now).into_iter().filter(|&id| self.idx(id).map_or(false, |i| keep(&self.msgs[i]))).take(50).collect()
+    }
+
+    /// Read and Archived, folded, at the bottom of the home. Read only shows when it holds
+    /// something. The mouse over Read shows Archive all and All unread (a two-finger swipe on
+    /// the iPhone).
+    fn home_folds(&mut self, ui: &mut Ui, read: &[usize], archived: &[usize], t: f64) {
         let pal = self.pal();
-        egui::Frame::none().fill(pal.card).rounding(list_r()).shadow(soft_shadow()).inner_margin(egui::Margin::symmetric(0.0, 6.0)).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 0.0;
-            let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 42.0), Sense::click());
-            let p = ui.painter_at(rect);
-            let cy = rect.center().y;
-            let c = pos2(rect.left() + 30.0, cy);
-            p.rect_filled(Rect::from_center_size(c, Vec2::splat(22.0)), 7.0, pal.green.linear_multiply(0.15));
-            p.circle_filled(c, 6.5, pal.green);
-            p.line_segment([c + vec2(-3.0, 0.0), c + vec2(-0.8, 2.3)], Stroke::new(1.4, Color32::WHITE));
-            p.line_segment([c + vec2(-0.8, 2.3), c + vec2(3.2, -2.2)], Stroke::new(1.4, Color32::WHITE));
-            p.text(pos2(rect.left() + 52.0, cy), Align2::LEFT_CENTER, "Already read", FontId::proportional(14.5), pal.ink);
-            p.text(pos2(rect.left() + 52.5, cy), Align2::LEFT_CENTER, "Already read", FontId::proportional(14.5), pal.ink);
-            let first = &self.msgs[self.idx(read[0]).unwrap()];
-            paint_avatar(&p, pos2(rect.left() + 162.0, cy), 10.0, &first.from_name, None, pal.card, self.avatars.pic(&first.from_addr));
-            let starred = read.iter().filter(|&&id| self.msgs[self.idx(id).unwrap()].starred).count();
-            let mut summary = format!("{} and others · {} messages", first.from_name, read.len());
-            if starred > 0 {
-                summary.push_str(&format!(", {starred} important."));
-            } else {
-                summary.push('.');
-            }
-            p.text(pos2(rect.left() + 180.0, cy), Align2::LEFT_CENTER, summary, FontId::proportional(13.0), pal.muted);
-            let b = pos2(rect.right() - 32.0, cy);
-            p.circle_filled(b, 13.0, pal.chip_bg);
-            icons::draw(&p, Rect::from_center_size(b, Vec2::splat(10.0)), if self.show_read_today { Icon::ChevronUp } else { Icon::ChevronDown }, pal.ink);
-            p.text(b - vec2(24.0, 0.0), Align2::RIGHT_CENTER, format!("{} messages", read.len()), FontId::proportional(13.0), pal.muted);
-            if resp.clicked() {
-                self.show_read_today = !self.show_read_today;
-            }
-            if self.show_read_today {
-                let n = read.len();
-                for (k, id) in read.iter().enumerate() {
-                    self.list_row(ui, *id, 1, t, (false, k + 1 == n));
+        let names = |me: &Self, ids: &[usize]| {
+            let mut who: Vec<String> = Vec::new();
+            for id in ids {
+                if let Some(i) = me.idx(*id) {
+                    let n = &me.msgs[i].from_name;
+                    if !who.contains(n) {
+                        who.push(n.clone());
+                    }
                 }
-                ui.add_space(4.0);
             }
-        });
+            if who.len() > 2 { format!("{}, {} and {} more", who[0], who[1], who.len() - 2) } else { who.join(", ") }
+        };
+        if !read.is_empty() {
+            let sub = names(self, read);
+            let open = self.show_read_today;
+            egui::Frame::none().fill(pal.card).rounding(list_r()).shadow(soft_shadow()).inner_margin(egui::Margin::symmetric(0.0, 6.0)).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing.y = 0.0;
+                let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 42.0), Sense::click());
+                let over = ui.rect_contains_pointer(rect);
+                let mut acted = false;
+                self.fold_head(ui, rect, Icon::CheckCircle, pal.green, &format!("Read · {}", read.len()), &sub, open);
+                if over {
+                    // Two text buttons left of the chevron.
+                    let mut x = rect.right() - 60.0;
+                    for (label, all_unread) in [("All unread", true), ("Archive all", false)] {
+                        let g = ui.fonts(|f| f.layout_no_wrap(label.to_string(), FontId::proportional(13.0), pal.ink));
+                        let w = g.size().x + 24.0;
+                        let r = Rect::from_min_size(pos2(x - w, rect.center().y - 14.0), vec2(w, 28.0));
+                        x -= w + 8.0;
+                        let b = ui.interact(r, ui.id().with(label), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                        ui.painter().rect_filled(r, 14.0, if b.hovered() { pal.faint } else { pal.chip_bg });
+                        ui.painter().galley(r.center() - g.size() / 2.0, g, pal.ink);
+                        if b.clicked() {
+                            acted = true;
+                            self.show_read_today = false;
+                            if all_unread {
+                                let changed = self.set_unread(read, true);
+                                let n = changed.len();
+                                self.toast(t, format!("{n} marked as unread"), Some(UndoAction::SetRead(changed)));
+                            } else {
+                                self.archive_all(read, t);
+                            }
+                        }
+                    }
+                }
+                if resp.clicked() && !acted {
+                    self.show_read_today = !self.show_read_today;
+                }
+                if open && !acted {
+                    let n = read.len();
+                    for (k, id) in read.iter().enumerate() {
+                        self.list_row(ui, *id, 1, t, (false, k + 1 == n));
+                    }
+                    ui.add_space(4.0);
+                }
+            });
+        }
+        if !archived.is_empty() {
+            if !read.is_empty() {
+                ui.add_space(12.0);
+            }
+            let sub = names(self, archived);
+            let open = self.archived_open;
+            egui::Frame::none().fill(pal.card).rounding(list_r()).shadow(soft_shadow()).inner_margin(egui::Margin::symmetric(0.0, 6.0)).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing.y = 0.0;
+                let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 42.0), Sense::click());
+                self.fold_head(ui, rect, Icon::Archive, pal.ink, "Archived", &sub, open);
+                if resp.clicked() {
+                    self.archived_open = !self.archived_open;
+                }
+                if open {
+                    let n = archived.len();
+                    for (k, id) in archived.iter().enumerate() {
+                        self.list_row(ui, *id, 1, t, (false, k + 1 == n));
+                    }
+                    ui.add_space(4.0);
+                }
+            });
+        }
+    }
+
+    /// The title line of a fold: icon, title, who is in it, and the chevron.
+    fn fold_head(&self, ui: &Ui, rect: Rect, icon: Icon, col: Color32, title: &str, sub: &str, open: bool) {
+        let pal = self.pal();
+        let p = ui.painter_at(rect);
+        let cy = rect.center().y;
+        icons::draw(&p, Rect::from_center_size(pos2(rect.left() + 30.0, cy), Vec2::splat(16.0)), icon, col);
+        let t = ui.fonts(|f| f.layout_no_wrap(title.to_string(), FontId::proportional(14.5), pal.ink));
+        let tw = t.size().x;
+        p.galley(pos2(rect.left() + 52.0, cy - t.size().y / 2.0), t.clone(), pal.ink);
+        p.galley(pos2(rect.left() + 52.5, cy - t.size().y / 2.0), t, pal.ink);
+        p.text(pos2(rect.left() + 64.0 + tw, cy), Align2::LEFT_CENTER, sub, FontId::proportional(13.0), pal.muted);
+        let b = pos2(rect.right() - 32.0, cy);
+        p.circle_filled(b, 13.0, pal.chip_bg);
+        icons::draw(&p, Rect::from_center_size(b, Vec2::splat(10.0)), if open { Icon::ChevronUp } else { Icon::ChevronDown }, pal.ink);
+    }
+
+    /// Archive all of these at once, with one Undo that brings them all back.
+    fn archive_all(&mut self, ids: &[usize], t: f64) {
+        let mut snaps = Vec::new();
+        for &id in ids {
+            if let Some(snap) = self.snapshot(id) {
+                if snap.1.folder == Folder::Archive || (snap.1.found.is_some() && snap.1.folder != Folder::Inbox) {
+                    continue;
+                }
+                self.msgs[snap.0].folder = Folder::Archive;
+                self.msgs[snap.0].snoozed_until = None;
+                self.queue_move(id, sync::Dest::Archive, t);
+                snaps.push(snap);
+            }
+        }
+        if snaps.is_empty() {
+            return;
+        }
+        let n = snaps.len();
+        self.toast(t, format!("{n} archived"), Some(UndoAction::Restore(snaps)));
+        if self.open.map_or(false, |o| ids.contains(&o)) {
+            self.open = None;
+        }
     }
 
     // ---------------- reader ----------------
@@ -2801,7 +2927,7 @@ impl App {
         let col_w = (area.width() - 120.0).clamp(360.0, if page.is_some() { 760.0 } else { 660.0 });
         let col = Rect::from_min_max(pos2(area.center().x - col_w / 2.0, area.top() + 54.0), pos2(area.center().x + col_w / 2.0, area.bottom() - 74.0));
 
-        // Gestures: swipe left archives, swipe right marks as spam, ⌘ + scroll down (or up)
+        // Gestures: swipe right archives, swipe left keeps it in Read, ⌘ + scroll down (or up)
         // opens the next (or the previous) message.
         let Some(cur) = self.idx(id).map(|i| self.msgs[i].clone()) else { return };
         let next_id = pos.and_then(|p| order.get(p + 1)).copied();
@@ -2817,7 +2943,7 @@ impl App {
                 next: next_s.as_deref(),
                 prev: prev_s.as_deref(),
                 allow_archive: cur.folder != Folder::Archive && !(cur.found.is_some() && cur.folder != Folder::Inbox),
-                allow_spam: cur.folder != Folder::Spam && cur.folder != Folder::Sent,
+                allow_read: cur.folder != Folder::Sent,
                 covered,
             },
         );
@@ -2832,12 +2958,20 @@ impl App {
                         self.open = None;
                     }
                 }
-                swipe::Out::Archive | swipe::Out::Spam => {
+                swipe::Out::Archive | swipe::Out::Read => {
                     let after = next_id.or(prev_id);
                     if g == swipe::Out::Archive {
                         self.move_to(id, Folder::Archive, t);
                     } else {
-                        self.mark_spam(id, t);
+                        // Swipe left: it stays here, read, and the next one comes in.
+                        self.set_unread(&[id], false);
+                        if let Some(n) = after {
+                            self.show_message(n, false);
+                            self.swipe.enter(g, col_w);
+                        } else {
+                            self.open = None;
+                        }
+                        return;
                     }
                     // Swiped away: the next message comes in, as in a stack of cards. It stays
                     // unread: it came by itself, it was not chosen.

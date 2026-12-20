@@ -10,6 +10,8 @@ struct InboxView: View {
     @Environment(\.horizontalSizeClass) private var size
     @State private var tab: Tab = .today
     @State private var fold = false
+    @State private var archivedOpen = false
+    @State private var dock: CGFloat = 0
     @State private var picking = false
     @State private var unreadOnly = false
     @State private var toolsOpen = false
@@ -143,14 +145,15 @@ struct InboxView: View {
         }
     }
 
-    /// Unread mail in one white card; read mail folded in a second card under "Already read".
-    /// A folder (Sent, Archive…): all its mail in one card, newest first.
+    /// New mail in one white card. Read and Archived folded at the bottom of the screen, pushed
+    /// down under the tabs when the new mail fills it. A folder (Sent, Archive…): all its mail in
+    /// one card, newest first.
     private var card: some View {
         let list = store.list(tab)
         let inFolder = store.folder != "inbox"
         let unread = inFolder ? list.filter { !unreadOnly || $0.unread } : list.filter(\.unread)
         let read = inFolder || unreadOnly ? [] : list.filter { !$0.unread }
-        let showRead = fold || unread.isEmpty
+        let archived = inFolder || unreadOnly || tab == .starred ? [] : store.archived
         return List {
             if store.mailboxes.isEmpty && !store.loading && store.error == nil {
                 VStack(spacing: 0) {
@@ -163,36 +166,19 @@ struct InboxView: View {
                 EmptyState(icon: "tray", title: store.loading ? "Loading…" : (store.error != nil ? "Couldn't load your mail" : "Nothing in \(title)"),
                            text: store.error ?? "")
                     .wideRow().listRowBackground(Color.clear)
-            } else if unread.isEmpty && read.isEmpty {
+            } else if unread.isEmpty {
                 EmptyState(icon: tab == .starred ? "star" : "checkmark",
-                           title: store.loading ? "Loading…" : (store.error != nil ? "Couldn't load your mail" : (tab == .starred ? "No starred mail" : "All done")),
-                           text: store.error ?? (tab == .starred ? "Star a mail to keep it here." : "Nothing left here."))
+                           title: store.loading ? "Loading…" : (store.error != nil ? "Couldn't load your mail" : (tab == .starred ? "No starred mail" : "All caught up")),
+                           text: store.error ?? (tab == .starred ? "Star a mail to keep it here." : "Nothing new."))
                     .wideRow().listRowBackground(Color.clear)
             }
             ForEach(Array(unread.enumerated()), id: \.element.id) { k, m in
                 row(m, list, first: k == 0, last: k == unread.count - 1)
             }
-            if !read.isEmpty {
-                if !unread.isEmpty { Color.clear.frame(height: 14).wideRow().listRowBackground(Color.clear) }
-                Button { withAnimation(.snappy) { fold.toggle() } } label: {
-                    HStack(spacing: 10) {
-                        Image(systemName: "checkmark").font(.system(size: 14, weight: .semibold)).foregroundStyle(pal.green).frame(width: 18)
-                        Text("Already read").font(.system(size: 15.5, weight: .semibold)).foregroundStyle(pal.ink)
-                        Text("\(read[0].who)\(read.count > 1 ? " and others" : "") · \(read.count)")
-                            .font(.system(size: 14)).foregroundStyle(pal.muted).lineLimit(1)
-                        Spacer()
-                        Image(systemName: "chevron.down").font(.system(size: 12, weight: .semibold)).foregroundStyle(pal.muted)
-                            .frame(width: 16).rotationEffect(.degrees(showRead ? 180 : 0))
-                    }
-                    .padding(.horizontal, 16).frame(height: 50).contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .wideRow()
-                .listRowBackground(ListCard(first: true, last: !showRead))
-                if showRead {
-                    ForEach(Array(read.enumerated()), id: \.element.id) { k, m in
-                        row(m, list, first: false, last: k == read.count - 1)
-                    }
+            if !read.isEmpty || !archived.isEmpty {
+                DockSpace(height: dock + 14)
+                HomeFolds(read: read, archived: archived, readOpen: $fold, archivedOpen: $archivedOpen, radius: 22) { m, last in
+                    row(m, read.contains { $0.id == m.id } ? list : archived, first: false, last: last)
                 }
             }
         }
@@ -201,6 +187,7 @@ struct InboxView: View {
         .contentMargins(.horizontal, 16, for: .scrollContent)
         .contentMargins(.bottom, 100, for: .scrollContent)
         .environment(\.defaultMinListRowHeight, 0)
+        .docking($dock)
         .refreshable { await reload() }
     }
 

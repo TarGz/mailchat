@@ -97,6 +97,8 @@ final class Store {
     private var sent: [Mail] = []
     /// The folder chosen in the mailbox menu, when it is not the Inbox.
     private(set) var folderMail: [Mail] = []
+    /// The newest archived mail of every mailbox, for the Archived fold of the home.
+    private var archivedMail: [Mail] = []
     /// Which folder `folderMail` holds ("folder mailbox"), to clear it when another is chosen.
     private var folderKey = ""
     /// Mail seen outside the Inbox (a folder, search, a sender's page), so the reader finds it.
@@ -175,10 +177,15 @@ final class Store {
         async let inbox = pages(token, "inbox", upTo: 3000)
         async let mine = pages(token, "sent", upTo: 1000)
         async let counts = API.folders(token: token)
+        async let archive = API.messages(token: token, folder: "archive", mailbox: nil, before: nil, limit: 50)
         async let blocks = API.blocked(token: token)
         all = try await inbox.map(mail)
         sent = ((try? await mine) ?? []).map(mail)
         if let c = try? await counts { folders = c }
+        if let a = try? await archive {
+            archivedMail = a.map(mail)
+            for m in archivedMail { known[m.id] = m }
+        }
         if let b = try? await blocks {
             blocked = b
             await sendOldBlocks(token)
@@ -316,6 +323,16 @@ final class Store {
     /// What the home shows: a tab of the Inbox, or the chosen folder's mail, newest first.
     func list(_ tab: Tab) -> [Mail] {
         folder == "inbox" ? inbox(tab) : folderMail.filter { !hidden.contains($0.id) }
+    }
+
+    /// The Archived fold: mail archived here and not yet on the server first, then the server's
+    /// archive, newest first, in the chosen mailbox.
+    var archived: [Mail] {
+        let here = all.filter { pending["\($0.id) move"] == "archive" }
+        let ids = Set(here.map(\.id))
+        return (here + archivedMail.filter { !ids.contains($0.id) && !hidden.contains($0.id) })
+            .filter { only == nil || $0.mailboxId == only }
+            .sorted { $0.date > $1.date }
     }
 
     /// The whole conversation of a mail, oldest first, your replies in it. Mail outside the
@@ -489,6 +506,14 @@ final class Store {
         guard !ids.isEmpty else { return }
         change(Set(ids)) { $0.unread = !read }
         send(ids, read ? "read" : "unread", token)
+    }
+
+    /// Swipe left on the Read fold: every read mail back up as new, with one Undo.
+    func markAllUnread(_ list: [Mail], token: String?) {
+        let ms = list.filter { !$0.unread }
+        guard !ms.isEmpty else { return }
+        ms.forEach { setRead($0, false, token: token) }
+        toast = Toast(text: "\(ms.count) marked as unread") { [weak self] in ms.forEach { self?.setRead($0, true, token: token) } }
     }
 
     func markAllRead(_ list: [Mail], token: String?) {

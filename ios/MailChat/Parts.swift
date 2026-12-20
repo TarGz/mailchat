@@ -206,14 +206,112 @@ struct MailSwipes: ViewModifier {
     @Environment(Session.self) private var session
     let m: Mail
 
+    /// Swipe right: Archive and Spam on the left, one tap each (no full swipe, so no Spam by
+    /// mistake). Swipe left: Read on the right (Unread on a read mail); the mail goes into Read.
     func body(content: Content) -> some View {
         content
-            .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                Button { store.archive(m, token: session.token) } label: { Label("Archive", systemImage: "archivebox") }.tint(pal.green)
-            }
-            .swipeActions(edge: .leading, allowsFullSwipe: true) {
+            .swipeActions(edge: .leading, allowsFullSwipe: false) {
+                Button { store.archive(m, token: session.token) } label: { Label("Archive", systemImage: "archivebox") }.tint(pal.pill)
                 Button { store.spam(m, token: session.token) } label: { Label("Spam", systemImage: "xmark.octagon") }.tint(pal.red)
             }
+            .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                Button { withAnimation(.snappy) { store.setRead(m, m.unread, token: session.token) } } label: {
+                    Label(m.unread ? "Read" : "Unread", systemImage: m.unread ? "checkmark" : "envelope.badge")
+                }
+                .tint(m.unread ? pal.green : pal.blue)
+            }
+    }
+}
+
+/// The Read and Archived folds at the bottom of the home, as the List rows they are. Read only
+/// shows when it holds something; swipe it right to archive all of it, left to mark it all unread.
+struct HomeFolds<Row: View>: View {
+    @Environment(\.pal) private var pal
+    @Environment(Store.self) private var store
+    @Environment(Session.self) private var session
+    let read: [Mail]
+    let archived: [Mail]
+    @Binding var readOpen: Bool
+    @Binding var archivedOpen: Bool
+    let radius: CGFloat
+    let row: (Mail, _ last: Bool) -> Row
+
+    var body: some View {
+        if !read.isEmpty {
+            head("checkmark", pal.green, "Read · \(read.count)", names(read), open: readOpen) { readOpen.toggle() }
+                .listRowBackground(card(true, !readOpen))
+                .swipeActions(edge: .leading, allowsFullSwipe: true) {
+                    Button { withAnimation(.snappy) { readOpen = false; store.archiveAll(read, token: session.token) } } label: {
+                        Label("Archive all", systemImage: "archivebox")
+                    }
+                    .tint(pal.pill)
+                }
+                .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                    Button { withAnimation(.snappy) { readOpen = false; store.markAllUnread(read, token: session.token) } } label: {
+                        Label("All unread", systemImage: "envelope.badge")
+                    }
+                    .tint(pal.blue)
+                }
+            if readOpen {
+                ForEach(Array(read.enumerated()), id: \.element.id) { k, m in row(m, k == read.count - 1) }
+            }
+            if !archived.isEmpty { Color.clear.frame(height: 12).wideRow().listRowBackground(Color.clear) }
+        }
+        if !archived.isEmpty {
+            head("archivebox", pal.ink, "Archived", names(archived), open: archivedOpen) { archivedOpen.toggle() }
+                .listRowBackground(card(true, !archivedOpen))
+            if archivedOpen {
+                ForEach(Array(archived.enumerated()), id: \.element.id) { k, m in row(m, k == archived.count - 1) }
+            }
+        }
+    }
+
+    private func names(_ ms: [Mail]) -> String {
+        let who = Array(NSOrderedSet(array: ms.map(\.who))) as? [String] ?? []
+        return who.count > 2 ? "\(who[0]), \(who[1]) and \(who.count - 2) more" : who.joined(separator: ", ")
+    }
+
+    private func head(_ icon: String, _ c: Color, _ title: String, _ sub: String, open: Bool, _ tap: @escaping () -> Void) -> some View {
+        Button { withAnimation(.snappy) { tap() } } label: {
+            HStack(spacing: 10) {
+                Image(systemName: icon).font(.system(size: 14, weight: .semibold)).foregroundStyle(c).frame(width: 18)
+                Text(title).font(.system(size: 15.5, weight: .semibold)).foregroundStyle(pal.ink)
+                Text(sub).font(.system(size: 14)).foregroundStyle(pal.muted).lineLimit(1)
+                Spacer()
+                Image(systemName: "chevron.down").font(.system(size: 12, weight: .semibold)).foregroundStyle(pal.muted)
+                    .frame(width: 16).rotationEffect(.degrees(open ? 180 : 0))
+            }
+            .padding(.horizontal, 16).frame(height: 52).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .wideRow()
+    }
+
+    private func card(_ first: Bool, _ last: Bool) -> some View {
+        UnevenRoundedRectangle(topLeadingRadius: first ? radius : 0, bottomLeadingRadius: last ? radius : 0,
+                               bottomTrailingRadius: last ? radius : 0, topTrailingRadius: first ? radius : 0)
+            .fill(pal.card)
+    }
+}
+
+/// The empty room between the new mail and the folds, so the folds sit at the bottom of the
+/// screen while there is room, and scroll away under the tabs when the new mail fills it.
+struct DockSpace: View {
+    let height: CGFloat
+    var body: some View {
+        Color.clear.frame(height: max(0, height)).wideRow().listRowBackground(Color.clear)
+    }
+}
+
+extension View {
+    /// Keep `space` the height that makes the List's content exactly fill the screen.
+    func docking(_ space: Binding<CGFloat>) -> some View {
+        onScrollGeometryChange(for: CGFloat.self) { g in
+            g.containerSize.height - g.contentInsets.top - g.contentInsets.bottom - g.contentSize.height
+        } action: { _, free in
+            let next = max(0, space.wrappedValue + free)
+            if abs(next - space.wrappedValue) > 0.5 { space.wrappedValue = next }
+        }
     }
 }
 
