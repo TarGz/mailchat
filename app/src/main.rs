@@ -868,6 +868,12 @@ impl App {
     }
 
     fn open_message(&mut self, id: usize) {
+        self.show_message(id, true);
+    }
+
+    /// Opens a message. `mark`: it becomes read. Only the message on screen: the other mails of
+    /// its sender that day stay as they are until "N other messages" shows them.
+    fn show_message(&mut self, id: usize, mark: bool) {
         // A draft opens in the editor, to carry on writing it.
         if self.idx(id).map_or(false, |i| self.msgs[i].folder == Folder::Drafts) {
             self.edit_draft(id);
@@ -893,9 +899,8 @@ impl App {
         self.thread_view = false;
         self.sender_open = None;
         // A search result is marked read once it has been downloaded (source_arrived).
-        if self.idx(id).map_or(false, |i| !self.msgs[i].headers_only()) {
-            let thread = self.thread(id);
-            self.set_unread(&thread, false);
+        if mark && self.idx(id).map_or(false, |i| !self.msgs[i].headers_only()) {
+            self.set_unread(&[id], false);
         }
     }
 
@@ -2830,10 +2835,11 @@ impl App {
                     } else {
                         self.mark_spam(id, t);
                     }
-                    // Swiped away: the next message comes in, as in a stack of cards.
+                    // Swiped away: the next message comes in, as in a stack of cards. It stays
+                    // unread: it came by itself, it was not chosen.
                     if self.open.is_none() && self.results.is_none() {
                         if let Some(n) = after {
-                            self.open_message(n);
+                            self.show_message(n, false);
                         }
                     }
                     if self.open.is_some() {
@@ -2873,6 +2879,8 @@ impl App {
                     if ui.add(egui::Label::new(RichText::new(label).size(13.0).color(pal.blue)).sense(Sense::click())).clicked() {
                         self.thread_view = true;
                         self.original_view = false;
+                        // Now on screen, all of them.
+                        self.set_unread(&thread, false);
                     }
                 }
             }

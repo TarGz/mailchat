@@ -1,8 +1,18 @@
 // Lofimail version. Must match `version` in app/Cargo.toml, which the binary reads.
 // Every commit bumps both together and adds an entry at the top of CHANGELOG.
-const VERSION = "0.38.1";
+const VERSION = "0.38.2";
 
 const CHANGELOG = [
+  {
+    version: "0.38.2",
+    date: "2026-12-20",
+    changes: [
+      "Mac: opening a mail marks only that mail read, not every mail of its sender that day",
+      "Mac: the mail that opens by itself after a swipe to Archive or Spam stays unread",
+      "Mac: \"N other messages from …\" marks those mails read when it shows them",
+      "iPhone/iPad: the HTML/Text switch in a conversation's Original sheet sits under the subject",
+    ],
+  },
   {
     version: "0.38.1",
     date: "2026-12-20",

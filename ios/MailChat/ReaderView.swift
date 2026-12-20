@@ -528,6 +528,14 @@ struct MailCard: View {
                 .font(.system(size: 24, weight: .bold)).foregroundStyle(pal.ink)
                 .fixedSize(horizontal: false, vertical: true)
             if let e = full?.event { InviteCard(m: m, event: e) }
+            // In the Original sheet the reader's top bar is not there: the switch sits on the card.
+            if !linked && both {
+                Picker("View", selection: $plain) {
+                    Text("HTML").tag(false)
+                    Text("Text").tag(true)
+                }
+                .pickerStyle(.segmented).frame(width: 160)
+            }
             VStack(alignment: .leading, spacing: 16) {
                 if let full {
                     if let html = full.html, !html.isEmpty, !(plain && both) {
@@ -729,7 +737,6 @@ struct ConversationBody: View {
     @State private var texts: [Int64: String] = [:]
     /// The mail whose original is shown in a sheet.
     @State private var original: Mail?
-    @AppStorage("plainText") private var plain = false
 
     var body: some View {
         VStack(spacing: 14) {
@@ -758,16 +765,7 @@ struct ConversationBody: View {
             NavigationStack {
                 ScrollView { MailCard(m: m, linked: false).padding(16) }
                     .background(pal.paper)
-                    .toolbar {
-                        ToolbarItem(placement: .principal) {
-                            Picker("View", selection: $plain) {
-                                Text("HTML").tag(false)
-                                Text("Text").tag(true)
-                            }
-                            .pickerStyle(.segmented).frame(width: 140)
-                        }
-                        ToolbarItem(placement: .topBarTrailing) { Button("Done") { original = nil } }
-                    }
+                    .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Done") { original = nil } } }
             }
         }
         .task(id: thread.map(\.id)) {
