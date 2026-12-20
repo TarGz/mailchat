@@ -21,6 +21,19 @@ impl Bucket {
             Bucket::Other => "Others",
         }
     }
+
+    /// The server's word for it.
+    pub fn key(self) -> &'static str {
+        match self {
+            Bucket::Primary => "people",
+            Bucket::Orders => "orders",
+            Bucket::Other => "others",
+        }
+    }
+
+    pub fn from_key(k: &str) -> Option<Bucket> {
+        Bucket::ALL.into_iter().find(|b| b.key() == k)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -122,21 +135,24 @@ impl Msg {
     }
 }
 
-const ORDER_WORDS: [&str; 10] = [
-    "order", "receipt", "invoice", "shipped", "delivery", "payment", "pickup", "booking", "renewal", "refund",
+const ORDER_WORDS: [&str; 16] = [
+    "order", "receipt", "invoice", "shipped", "delivery", "payment", "pickup", "booking", "renewal", "refund", "commande", "facture",
+    "livraison", "colis", "billet", "reçu",
 ];
+const BULK_SENDERS: [&str; 9] = ["noreply", "no-reply", "news", "newsletter", "notification", "info@", "marketing", "hello@", "contact@"];
 
-/// Estimated local rule: learned sender memory > order words > bulk headers / no-reply > Primary.
+/// The server's rule (server/src/push.rs, category), word for word: the category chosen for the
+/// sender (Move to…) > order words > bulk mail (unsubscribe link, no-reply address) > People.
 pub fn classify(m: &Msg, memories: &HashMap<String, Bucket>) -> Bucket {
-    if let Some(b) = memories.get(&m.from_addr) {
+    let addr = m.from_addr.to_lowercase();
+    if let Some(b) = memories.get(&addr) {
         return *b;
     }
     let text = format!("{} {}", m.subject, m.from_addr).to_lowercase();
     if ORDER_WORDS.iter().any(|w| text.contains(w)) {
         return Bucket::Orders;
     }
-    let addr = m.from_addr.to_lowercase();
-    if m.bulk || addr.starts_with("noreply") || addr.starts_with("no-reply") || addr.starts_with("news") {
+    if m.bulk || BULK_SENDERS.iter().any(|b| addr.starts_with(b)) || addr.contains("noreply") {
         return Bucket::Other;
     }
     Bucket::Primary

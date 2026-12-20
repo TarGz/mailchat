@@ -36,6 +36,8 @@ enum API {
         let to: String
         /// Snoozed until this time (still to come), else nil.
         let snoozed_until: Int64?
+        /// people, orders or others, as the server sorts it (nil from an older server).
+        let category: String?
     }
 
     /// One folder of one mailbox and how much it holds, for the mailbox menu.
@@ -237,6 +239,12 @@ enum API {
     static func block(token: String, _ addr: String) async throws {
         let b = try JSONSerialization.data(withJSONObject: ["addr": addr])
         let _: [String: Bool] = try await call("POST", "/api/blocked", token: token, body: b)
+    }
+
+    /// Move to…: this sender's mail, past and future, goes to this category on every device.
+    static func setCategory(token: String, _ addr: String, _ category: String) async throws {
+        let b = try JSONSerialization.data(withJSONObject: ["addr": addr, "category": category])
+        let _: [String: Bool] = try await call("PUT", "/api/categories", token: token, body: b)
     }
 
     static func unblock(token: String, _ addr: String) async throws {

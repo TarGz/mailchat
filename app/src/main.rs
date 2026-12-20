@@ -790,10 +790,14 @@ impl App {
     fn reclassify(&mut self, id: usize, bucket: Bucket, t: f64) {
         if let Some(i) = self.idx(id) {
             let sender = self.msgs[i].from_addr.clone();
-            self.memories.insert(sender.clone(), bucket);
+            self.memories.insert(sender.to_lowercase(), bucket);
+            // Signed in: the server keeps it, for the iPhone and the mail still to come.
+            if let Some(token) = self.cloud_token.clone() {
+                cloud::set_category(token, sender.to_lowercase(), Some(bucket.key()), self.sync_tx.clone(), self.ectx.clone());
+            }
             let mut backfilled = 0;
             for m in self.msgs.iter_mut() {
-                if m.found.is_none() && m.from_addr == sender {
+                if m.found.is_none() && m.from_addr.eq_ignore_ascii_case(&sender) {
                     if m.bucket != bucket && m.id != id {
                         backfilled += 1;
                     }
@@ -2362,8 +2366,8 @@ impl App {
         let pal = self.pal();
         let tabs = [
             (View::Today, "Today", Icon::Clock),
-            (View::Bucket(Bucket::Primary), "People", Icon::Bookmark),
-            (View::Bucket(Bucket::Orders), "Orders", Icon::Card),
+            (View::Bucket(Bucket::Primary), "People", Icon::Person),
+            (View::Bucket(Bucket::Orders), "Orders", Icon::Bag),
             (View::Bucket(Bucket::Other), "Others", Icon::Doc),
             (View::Starred, "Starred", Icon::Star),
         ];

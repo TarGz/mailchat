@@ -5,6 +5,7 @@ use eframe::egui::{epaint::Mesh, pos2, vec2, Color32, Painter, Pos2, Rect, Shape
 pub enum Icon {
     Clock,
     Bookmark,
+    Bag,
     Card,
     Doc,
     Archive,
@@ -70,6 +71,11 @@ pub fn draw(p: &Painter, r: Rect, icon: Icon, c: Color32) {
                 vec![pos2(x0, y0), pos2(x1, y0), pos2(x1, y1), pos2(m.x, y1 - h * 0.4), pos2(x0, y1)],
                 s,
             ));
+        }
+        Icon::Bag => {
+            let body = Rect::from_min_max(pos2(m.x - h * 0.72, m.y - h * 0.3), pos2(m.x + h * 0.72, m.y + h * 0.85));
+            p.rect_stroke(body, 2.0, s);
+            p.add(Shape::line(arc(pos2(m.x, m.y - h * 0.3), h * 0.38, -std::f32::consts::PI, 0.0), s));
         }
         Icon::Card => {
             let rr = Rect::from_center_size(m, vec2(h * 1.6, h * 1.2));

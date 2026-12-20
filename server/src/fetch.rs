@@ -2,7 +2,7 @@
 // every few minutes and right after its password changes. Same calls as the Mac app
 // (app/src/sync.rs).
 use crate::App;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// The sync settings of a mailbox's owner: (check every N minutes, days kept, most messages).
 /// Same choices and defaults as the Mac app (app/src/sync.rs SyncSettings): 5, 30, 250.
@@ -76,7 +76,13 @@ struct New {
     preview: String,
     unread: bool,
     starred: bool,
+    bulk: bool,
     raw: Vec<u8>,
+}
+
+/// Mail sent to a list: it has an unsubscribe link or a Precedence header. Same test as the Mac.
+pub fn is_bulk(msg: &mail_parser::Message) -> bool {
+    msg.header("List-Unsubscribe").is_some() || msg.header("Precedence").is_some()
 }
 
 fn parse(f: &imap::types::Fetch) -> Option<New> {
@@ -115,6 +121,7 @@ fn parse(f: &imap::types::Fetch) -> Option<New> {
         preview,
         unread: !f.flags().iter().any(|x| matches!(x, imap::types::Flag::Seen)),
         starred: f.flags().iter().any(|x| matches!(x, imap::types::Flag::Flagged)),
+        bulk: is_bulk(&msg),
         raw: raw.to_vec(),
     })
 }
@@ -211,6 +218,7 @@ fn fetch_folder(app: &App, id: i64, s: &mut Session, folder: &str, name: &str, o
     // Only new Inbox mail notifies, and not on the first fetch, which brings old mail.
     let notifies = folder == "inbox" && !known.is_empty();
     let blocked = blocked_of(&app.db.lock().unwrap(), id);
+    let learned = learned_of(&app.db.lock().unwrap(), id);
     let mut fresh: Vec<(i64, String, String, &str, u32)> = Vec::new();
     for chunk in missing.chunks(50) {
         let set = chunk.iter().map(|u| u.to_string()).collect::<Vec<_>>().join(",");
@@ -225,9 +233,9 @@ fn fetch_folder(app: &App, id: i64, s: &mut Session, folder: &str, name: &str, o
             let n = db
                 .execute(
                     // A new id each time, never one a deleted mail had.
-                    "INSERT OR IGNORE INTO messages (id, mailbox_id, folder, uid, from_name, from_addr, to_addr, subject, date, preview, unread, raw_sealed, starred)
-                     VALUES ((SELECT MAX(i.last, IFNULL((SELECT MAX(id) FROM messages), 0)) + 1 FROM ids i), ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
-                    rusqlite::params![id, folder, m.uid, from_name, from_addr, to, subject, m.date, preview, m.unread, sealed, m.starred],
+                    "INSERT OR IGNORE INTO messages (id, mailbox_id, folder, uid, from_name, from_addr, to_addr, subject, date, preview, unread, raw_sealed, starred, bulk)
+                     VALUES ((SELECT MAX(i.last, IFNULL((SELECT MAX(id) FROM messages), 0)) + 1 FROM ids i), ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                    rusqlite::params![id, folder, m.uid, from_name, from_addr, to, subject, m.date, preview, m.unread, sealed, m.starred, m.bulk],
                 )
                 .unwrap_or(0);
             if n > 0 {
@@ -236,7 +244,7 @@ fn fetch_folder(app: &App, id: i64, s: &mut Session, folder: &str, name: &str, o
             added += n;
             if n > 0 && notifies && m.unread && m.date > crate::db::now() - 86400 && !blocked.contains(&m.from_addr) {
                 let who = if m.from_name.trim().is_empty() { m.from_addr.clone() } else { m.from_name.clone() };
-                fresh.push((db.last_insert_rowid(), who, m.subject.clone(), crate::push::category(&m.from_addr, &m.subject), m.uid));
+                fresh.push((db.last_insert_rowid(), who, m.subject.clone(), crate::push::category(learned.get(&m.from_addr).map(String::as_str), &m.from_addr, &m.subject, m.bulk), m.uid));
             }
         }
     }
@@ -272,6 +280,40 @@ pub fn blocked_of(db: &rusqlite::Connection, mailbox: i64) -> HashSet<String> {
     db.prepare("SELECT l.addr FROM blocked l JOIN mailboxes b ON b.user_id = l.user_id WHERE b.id = ?1")
         .and_then(|mut q| q.query_map([mailbox], |r| r.get::<_, String>(0))?.collect())
         .unwrap_or_default()
+}
+
+/// The categories the mailbox's owner chose for senders (Move to…), by lower-case address.
+pub fn learned_of(db: &rusqlite::Connection, mailbox: i64) -> HashMap<String, String> {
+    db.prepare("SELECT c.addr, c.category FROM categories c JOIN mailboxes b ON b.user_id = c.user_id WHERE b.id = ?1")
+        .and_then(|mut q| q.query_map([mailbox], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?.collect())
+        .unwrap_or_default()
+}
+
+/// Once, for the mail fetched before the server kept it: is it bulk mail? Read from the mail
+/// itself, 100 at a time, so the database is never held long.
+pub fn backfill_bulk(app: &App) {
+    loop {
+        let rows: Vec<(i64, Vec<u8>)> = {
+            let db = app.db.lock().unwrap();
+            db.prepare("SELECT id, raw_sealed FROM messages WHERE bulk IS NULL LIMIT 100")
+                .and_then(|mut q| q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect())
+                .unwrap_or_default()
+        };
+        if rows.is_empty() {
+            return;
+        }
+        let done: Vec<(i64, bool)> = rows
+            .iter()
+            .map(|(id, sealed)| {
+                let bulk = app.key.open(sealed).ok().and_then(|raw| mail_parser::MessageParser::default().parse(&raw).map(|m| is_bulk(&m)));
+                (*id, bulk.unwrap_or(false))
+            })
+            .collect();
+        let db = app.db.lock().unwrap();
+        for (id, bulk) in done {
+            let _ = db.execute("UPDATE messages SET bulk = ?2 WHERE id = ?1", rusqlite::params![id, bulk]);
+        }
+    }
 }
 
 /// Every mailbox whose password works, as often as its owner chose (Settings → Sync).

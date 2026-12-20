@@ -1,8 +1,19 @@
 // Lofimail version. Must match `version` in app/Cargo.toml, which the binary reads.
 // Every commit bumps both together and adds an entry at the top of CHANGELOG.
-const VERSION = "0.38.2";
+const VERSION = "0.39.0";
 
 const CHANGELOG = [
+  {
+    version: "0.39.0",
+    date: "2026-12-20",
+    changes: [
+      "Server: one sorting rule for every app (your Move to…, then order words in French and English, then bulk mail, else People)",
+      "Server: keeps the senders you moved (GET/PUT /api/categories) and sends each mail's category",
+      "iPhone/iPad: … → Move to People / Orders / Others, for this sender's past and future mail",
+      "Mac: Move to… and Revoke memory are kept on the server; the Mac reads them at each sync",
+      "Mac and iPad: category icons as on iPhone (person, bag, document)",
+    ],
+  },
   {
     version: "0.38.2",
     date: "2026-12-20",

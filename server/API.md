@@ -217,6 +217,23 @@ server and in search. → `{"ok": true}`
 ### DELETE /api/blocked/:addr
 `addr` URL-encoded (`spam%40example.com`). → `{"ok": true}`
 
+## Categories
+
+Every mail in a list has `"category"`: `people`, `orders` or `others`. One rule, here, for
+every app: the category chosen for the sender (below), then order words (order, receipt,
+commande, facture, colis…), then bulk mail (an unsubscribe link, a no-reply address), else
+`people`.
+
+### GET /api/categories
+→ `{"categories": {"shop@example.com": "orders"}}`
+
+### PUT /api/categories
+```json
+{"addr": "shop@example.com", "category": "orders"}
+```
+This sender's mail, past and future, is in that category on every device. `"category": null`
+forgets the sender. → `{"ok": true}`
+
 ## People
 
 ### GET /api/people/:addr

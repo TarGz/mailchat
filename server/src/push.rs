@@ -104,8 +104,16 @@ impl Apns {
     }
 }
 
-/// The Mac's rule: order words, then bulk senders, else a person. "people", "orders" or "others".
-pub fn category(from_addr: &str, subject: &str) -> &'static str {
+/// The one sorting rule, for every app: the category the account chose for this sender (Move
+/// to…), then order words, then bulk mail (an unsubscribe link, a no-reply address), else a
+/// person. "people", "orders" or "others".
+pub fn category(learned: Option<&str>, from_addr: &str, subject: &str, bulk: bool) -> &'static str {
+    match learned {
+        Some("people") => return "people",
+        Some("orders") => return "orders",
+        Some("others") => return "others",
+        _ => {}
+    }
     const ORDER: [&str; 16] = [
         "order", "receipt", "invoice", "shipped", "delivery", "payment", "pickup", "booking", "renewal", "refund", "commande", "facture",
         "livraison", "colis", "billet", "reçu",
@@ -115,7 +123,7 @@ pub fn category(from_addr: &str, subject: &str) -> &'static str {
     let addr = from_addr.to_lowercase();
     if ORDER.iter().any(|w| text.contains(w)) {
         "orders"
-    } else if BULK.iter().any(|b| addr.starts_with(b)) || addr.contains("noreply") {
+    } else if bulk || BULK.iter().any(|b| addr.starts_with(b)) || addr.contains("noreply") {
         "others"
     } else {
         "people"

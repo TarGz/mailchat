@@ -576,6 +576,7 @@ fn router(app: App) -> Router {
         .route("/api/blocked", get(mail::blocked_list).post(mail::block))
         .route("/api/blocked/:addr", delete(mail::unblock))
         .route("/api/people/:addr", get(mail::person))
+        .route("/api/categories", get(mail::categories).put(mail::set_category))
         .route("/api/devices", post(add_device))
         .route("/api/send", post(send_mail).layer(DefaultBodyLimit::max(BIG_BODY)))
         .route("/api/sync", get(sync_get).put(sync_put))
@@ -609,6 +610,8 @@ async fn main() {
 
     let poller = app.clone();
     std::thread::spawn(move || fetch::poll_forever(poller, std::time::Duration::from_secs(60)));
+    let backfill = app.clone();
+    std::thread::spawn(move || fetch::backfill_bulk(&backfill));
 
     let routes = router(app);
 

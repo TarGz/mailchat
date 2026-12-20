@@ -69,6 +69,9 @@ pub fn open(dir: &Path) -> Result<Connection, String> {
     )
     .map_err(|e| e.to_string())?;
     add_folders(&c)?;
+    // Bulk mail (List-Unsubscribe or Precedence header), for the sorting rule. NULL: not looked
+    // at yet; fetch::backfill_bulk reads the mail already here once.
+    let _ = c.execute("ALTER TABLE messages ADD COLUMN bulk INTEGER", []);
     c.execute_batch(
         "CREATE INDEX IF NOT EXISTS messages_by_folder ON messages (mailbox_id, folder, date DESC);
          -- Where each mailbox keeps its Sent, Drafts, Archive, Trash and Spam, as last seen.
@@ -95,6 +98,13 @@ pub fn open(dir: &Path) -> Result<Connection, String> {
          INSERT INTO ids SELECT COALESCE(MAX(id), 0) FROM messages WHERE NOT EXISTS (SELECT 1 FROM ids);
          -- Services the account sends things to (kind 'opentodo': Add to Todo). The token is
          -- sealed with the same key as the mailbox passwords and never leaves the server.
+         -- The category the account chose for a sender (Move to…): people, orders or others.
+         CREATE TABLE IF NOT EXISTS categories (
+             user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+             addr TEXT NOT NULL,
+             category TEXT NOT NULL,
+             PRIMARY KEY (user_id, addr)
+         );
          CREATE TABLE IF NOT EXISTS integrations (
              user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
              kind TEXT NOT NULL,

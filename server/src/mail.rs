@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 use std::collections::HashSet;
 
 /// Every summary query: the user is ?1, `tail` adds the rest (more conditions, order, limit).
-const SELECT: &str = "SELECT m.id, m.mailbox_id, b.email, m.from_name, m.from_addr, m.subject, m.date, m.preview, m.unread, m.starred, m.folder, m.to_addr, s.until
+const SELECT: &str = "SELECT m.id, m.mailbox_id, b.email, m.from_name, m.from_addr, m.subject, m.date, m.preview, m.unread, m.starred, m.folder, m.to_addr, s.until, m.bulk, b.user_id
      FROM messages m JOIN mailboxes b ON b.id = m.mailbox_id LEFT JOIN snoozes s ON s.message_id = m.id
      WHERE b.user_id = ?1 ";
 
@@ -21,14 +21,21 @@ const SELECT: &str = "SELECT m.id, m.mailbox_id, b.email, m.from_name, m.from_ad
 fn summaries(app: &App, db: &rusqlite::Connection, tail: &str, params: Vec<rusqlite::types::Value>) -> Result<Vec<Value>, (StatusCode, Json<Value>)> {
     let now = crate::db::now();
     let k = &app.key;
+    let mut learned: Option<std::collections::HashMap<String, String>> = None;
     let mut st = db.prepare(&format!("{SELECT}{tail}")).map_err(internal)?;
     let rows = st
         .query_map(rusqlite::params_from_iter(params), |r| {
             let until: Option<i64> = r.get(12)?;
+            let from = k.open_str(&r.get::<_, Vec<u8>>(4)?);
+            let subject = k.open_str(&r.get::<_, Vec<u8>>(5)?);
+            let bulk = r.get::<_, Option<bool>>(13)?.unwrap_or(false);
+            let user: i64 = r.get(14)?;
+            let learned = learned.get_or_insert_with(|| learned_set(db, user));
+            let category = crate::push::category(learned.get(&from.to_lowercase()).map(String::as_str), &from, &subject, bulk);
             Ok(json!({
                 "id": r.get::<_, i64>(0)?, "mailbox_id": r.get::<_, i64>(1)?, "mailbox": r.get::<_, String>(2)?,
-                "from_name": k.open_str(&r.get::<_, Vec<u8>>(3)?), "from_addr": k.open_str(&r.get::<_, Vec<u8>>(4)?),
-                "subject": k.open_str(&r.get::<_, Vec<u8>>(5)?),
+                "from_name": k.open_str(&r.get::<_, Vec<u8>>(3)?), "from_addr": from, "category": category,
+                "subject": subject,
                 "date": r.get::<_, i64>(6)?, "preview": k.open_str(&r.get::<_, Vec<u8>>(7)?), "unread": r.get::<_, bool>(8)?,
                 "starred": r.get::<_, bool>(9)?, "folder": r.get::<_, String>(10)?, "to": k.open_str(&r.get::<_, Vec<u8>>(11)?),
                 "snoozed_until": until.filter(|u| *u > now),
@@ -196,6 +203,47 @@ pub async fn unsnooze(State(app): State<App>, h: HeaderMap, Path(id): Path<i64>)
     let user = user_of(&app, &h)?;
     own(&app, user, id)?;
     app.db.lock().unwrap().execute("DELETE FROM snoozes WHERE message_id = ?1", [id]).map_err(internal)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+/// The categories this account chose for senders (Move to…), by lower-case address.
+fn learned_set(db: &rusqlite::Connection, user: i64) -> std::collections::HashMap<String, String> {
+    db.prepare("SELECT addr, category FROM categories WHERE user_id = ?1")
+        .and_then(|mut q| q.query_map([user], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?.collect())
+        .unwrap_or_default()
+}
+
+pub async fn categories(State(app): State<App>, h: HeaderMap) -> Res {
+    let user = user_of(&app, &h)?;
+    let db = app.db.lock().unwrap();
+    Ok(Json(json!({ "categories": learned_set(&db, user) })))
+}
+
+#[derive(Deserialize)]
+pub struct SetCategory {
+    addr: String,
+    /// people, orders or others; null forgets the sender (the rule decides again).
+    category: Option<String>,
+}
+
+/// Move to…: this sender's mail, past and future, goes to this category on every device.
+pub async fn set_category(State(app): State<App>, h: HeaderMap, Json(c): Json<SetCategory>) -> Res {
+    let user = user_of(&app, &h)?;
+    let addr = c.addr.trim().to_lowercase();
+    if !addr.contains('@') {
+        return Err(fail(StatusCode::BAD_REQUEST, "Not an address"));
+    }
+    let db = app.db.lock().unwrap();
+    match c.category.as_deref() {
+        Some(cat @ ("people" | "orders" | "others")) => db
+            .execute(
+                "INSERT INTO categories (user_id, addr, category) VALUES (?1, ?2, ?3) ON CONFLICT (user_id, addr) DO UPDATE SET category = ?3",
+                rusqlite::params![user, addr, cat],
+            )
+            .map_err(internal)?,
+        None => db.execute("DELETE FROM categories WHERE user_id = ?1 AND addr = ?2", rusqlite::params![user, addr]).map_err(internal)?,
+        Some(_) => return Err(fail(StatusCode::BAD_REQUEST, "No such category")),
+    };
     Ok(Json(json!({ "ok": true })))
 }
 

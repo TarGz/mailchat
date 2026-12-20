@@ -1,6 +1,17 @@
 import SwiftUI
 
-enum Category: String { case people, orders, others }
+enum Category: String {
+    case people, orders, others
+
+    /// The same picture everywhere: tabs, menus, the Mac.
+    var icon: String {
+        switch self {
+        case .people: "person"
+        case .orders: "bag"
+        case .others: "doc"
+        }
+    }
+}
 
 enum Tab: Hashable { case today, people, orders, others, starred }
 
@@ -26,6 +37,8 @@ struct Mail: Identifiable, Hashable {
     /// Who the mail is with: its sender, or for your own mail the first person it went to.
     /// Conversations go by it, so your replies join the mail they answer.
     var peer = ""
+    /// The category the server sorted it into (its rule and your Move to…), nil from an older server.
+    var sorted: Category?
 
     var who: String { fromName.isEmpty ? fromAddr : fromName }
 
@@ -36,8 +49,9 @@ struct Mail: Identifiable, Hashable {
     /// The address of that person, for their picture.
     var listAddr: String { outgoing ? (to.first ?? fromAddr) : fromAddr }
 
-    /// The Mac's rule: order words, then bulk senders, else a person.
+    /// The server's category; the old local rule only for a server that sends none.
     var category: Category {
+        if let sorted { return sorted }
         let text = (subject + " " + fromAddr).lowercased()
         let words = ["order", "receipt", "invoice", "shipped", "delivery", "payment", "pickup", "booking", "renewal", "refund",
                      "commande", "facture", "livraison", "colis", "billet", "reçu"]
@@ -224,7 +238,32 @@ final class Store {
                     starred: pending["\(s.id) star"].map { $0 == "star" } ?? s.starred,
                     folder: s.folder, to: to,
                     snoozedUntil: s.snoozed_until.map { Date(timeIntervalSince1970: TimeInterval($0)) },
-                    peer: mine ? (to.first ?? s.from_addr) : s.from_addr)
+                    peer: mine ? (to.first ?? s.from_addr) : s.from_addr,
+                    sorted: moved[s.from_addr.lowercased()] ?? s.category.flatMap(Category.init(rawValue:)))
+    }
+
+    /// Senders moved on this device (Move to…), kept over what a list still loading says.
+    private var moved: [String: Category] = [:]
+
+    /// Move to…: every mail of this sender, here and on the server, past and future.
+    func move(_ m: Mail, to c: Category, token: String?) {
+        let a = m.fromAddr.lowercased()
+        guard let token else { return }
+        let before = m.category
+        moved[a] = c
+        let ids = Set((all + sent + folderMail + Array(known.values)).filter { $0.fromAddr.lowercased() == a }.map(\.id))
+        withAnimation { change(ids) { $0.sorted = c } }
+        let name = c.rawValue.capitalized
+        toast = Toast(text: "\(m.who) now goes to \(name)")
+        Task { @MainActor [weak self] in
+            do {
+                try await API.setCategory(token: token, a, c.rawValue)
+            } catch {
+                self?.moved[a] = nil
+                withAnimation { self?.change(ids) { $0.sorted = before } }
+                self?.toast = Toast(text: "Couldn't move \(m.who): \(error.localizedDescription)")
+            }
+        }
     }
 
     // MARK: lists

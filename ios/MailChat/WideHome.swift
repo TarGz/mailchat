@@ -15,7 +15,7 @@ struct WideHome: View {
     @State private var unreadOnly = false
     @State private var menuOpen = false
 
-    private static let tabs: [(Tab, String, String)] = [(.today, "Today", "clock"), (.people, "People", "bookmark.fill"), (.orders, "Orders", "creditcard"), (.others, "Others", "doc.text"), (.starred, "Starred", "star")]
+    private static let tabs: [(Tab, String, String)] = [(.today, "Today", "clock"), (.people, "People", "person"), (.orders, "Orders", "bag"), (.others, "Others", "doc"), (.starred, "Starred", "star")]
 
     var body: some View {
         GeometryReader { g in

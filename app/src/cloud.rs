@@ -27,6 +27,10 @@ pub enum CloudEvent {
     /// Settings → To-do saved in the account (with a token or not), or why not.
     /// has_token: whether the account still holds a token (a new address drops it).
     OpenTodoSaved { with_token: bool, result: Result<bool, String> },
+    /// The categories the account chose for senders (Move to…), by lower-case address.
+    Categories(std::collections::HashMap<String, String>),
+    /// Move to… did not reach the server: (address, why).
+    CategoryFailed(String, String),
     /// New mail the server just fetched: (mailbox, IMAP uid, sender, subject, kind: people/orders/others).
     NewMail(Vec<(String, u32, String, String, String)>),
 }
@@ -180,6 +184,41 @@ pub fn credentials(token: String, tx: Sender<SyncEvent>, ctx: eframe::egui::Cont
                 .unwrap_or_default())),
             Err((401, _)) => CloudEvent::Expired,
             Err((_, e)) => CloudEvent::Credentials(Err(e)),
+        };
+        let _ = tx.send(SyncEvent::Cloud(ev));
+        ctx.request_repaint();
+    });
+}
+
+/// Ask the server which category each corrected sender goes to.
+pub fn categories(token: String, tx: Sender<SyncEvent>, ctx: eframe::egui::Context) {
+    std::thread::spawn(move || {
+        let r = agent().map_err(|e| (0, e)).and_then(|a| call(a.get(&format!("{SERVER}/api/categories")).set("Authorization", &format!("Bearer {token}")), None));
+        let ev = match r {
+            Ok(v) => CloudEvent::Categories(
+                v["categories"]
+                    .as_object()
+                    .map(|o| o.iter().filter_map(|(k, c)| Some((k.to_lowercase(), c.as_str()?.to_string()))).collect())
+                    .unwrap_or_default(),
+            ),
+            Err((401, _)) => CloudEvent::Expired,
+            Err(_) => return,
+        };
+        let _ = tx.send(SyncEvent::Cloud(ev));
+        ctx.request_repaint();
+    });
+}
+
+/// Move to… on the server: this sender's mail goes to `category` on every device; None forgets it.
+pub fn set_category(token: String, addr: String, category: Option<&'static str>, tx: Sender<SyncEvent>, ctx: eframe::egui::Context) {
+    std::thread::spawn(move || {
+        let r = agent().map_err(|e| (0, e)).and_then(|a| {
+            call(a.put(&format!("{SERVER}/api/categories")).set("Authorization", &format!("Bearer {token}")), Some(json!({ "addr": addr, "category": category })))
+        });
+        let ev = match r {
+            Ok(_) => return,
+            Err((401, _)) => CloudEvent::Expired,
+            Err((_, e)) => CloudEvent::CategoryFailed(addr, e),
         };
         let _ = tx.send(SyncEvent::Cloud(ev));
         ctx.request_repaint();

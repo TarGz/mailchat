@@ -354,7 +354,7 @@ struct ReaderView: View {
 
     /// What "…" holds, as in the mockup.
     private func menuItems(_ m: Mail) -> [MenuItem] {
-        [
+        var items: [MenuItem] = [
             MenuItem(icon: "arrowshape.turn.up.left.2", title: "Reply All") { withFull(m) { full in router.replyAll(to: m, full: full, mine: store.isMine) } },
             MenuItem(icon: "arrowshape.turn.up.right", title: "Forward") { withFull(m) { full in router.forward(m, text: full.plain) } },
             MenuItem(icon: "envelope", title: "Mark as Unread") { store.setRead(m, false, token: session.token); dismiss() },
@@ -362,10 +362,18 @@ struct ReaderView: View {
             MenuItem(icon: "chevron.left.forwardslash.chevron.right", title: "Show Original") { showOriginal(m) },
             MenuItem(icon: "globe", title: "Open in Browser") { openInBrowser(m) },
             .line,
+        ]
+        // Wrong category: this sender's mail, past and future, goes to another one.
+        for c in [Category.people, .orders, .others] where c != m.category {
+            items.append(MenuItem(icon: c.icon, title: "Move to \(c.rawValue.capitalized)") { store.move(m, to: c, token: session.token) })
+        }
+        items += [
+            .line,
             MenuItem(icon: "xmark.bin", title: "Move to Spam") { leave(.spam) },
             MenuItem(icon: "nosign", title: "Block Sender") { store.block(m.fromAddr, token: session.token); dismiss() },
             MenuItem(icon: "trash", title: "Delete", destructive: true) { leave(.trash) },
         ]
+        return items
     }
 
     /// The whole mail (who it went to, its text), then do something with it.

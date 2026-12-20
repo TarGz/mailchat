@@ -306,6 +306,10 @@ impl App {
 
     pub(super) fn sync_all(&mut self, ctx: &egui::Context, t: f64) {
         self.last_auto_sync = t;
+        // Senders moved on the iPhone count here too.
+        if let Some(token) = self.cloud_token.clone() {
+            crate::cloud::categories(token, self.sync_tx.clone(), ctx.clone());
+        }
         for ai in 0..self.cfg.accounts.len() {
             self.sync_account(ai, ctx);
         }
@@ -698,6 +702,18 @@ impl App {
                 self.todo_token_saved = None;
                 let _ = self.save_cfg();
                 self.toast(t, "Signed out of Lofimail: sign in again", None);
+            }
+            CloudEvent::Categories(map) => {
+                // The server holds the list: what it says replaces what this Mac had.
+                self.memories = map.iter().filter_map(|(a, c)| Some((a.clone(), Bucket::from_key(c)?))).collect();
+                for i in 0..self.msgs.len() {
+                    if self.msgs[i].found.is_none() {
+                        self.msgs[i].bucket = classify(&self.msgs[i], &self.memories);
+                    }
+                }
+            }
+            CloudEvent::CategoryFailed(addr, e) => {
+                self.toast(t, format!("Couldn't tell Lofimail where {addr} goes ({e}): only this Mac knows"), None);
             }
             CloudEvent::NewMail(mails) => {
                 let n = &self.cfg.notify;
@@ -2104,6 +2120,9 @@ impl App {
         });
         if let Some(r) = revoke {
             self.memories.remove(&r);
+            if let Some(token) = self.cloud_token.clone() {
+                crate::cloud::set_category(token, r.clone(), None, self.sync_tx.clone(), self.ectx.clone());
+            }
             self.toast(t, "Memory revoked", None);
         }
     }
