@@ -348,6 +348,8 @@ struct App {
     /// Asked once, on the first frame: during App::new the app has not finished launching
     /// and UserNotifications quietly drops the request.
     notify_asked: bool,
+    /// The mail of a clicked banner, until it is here to open, and when to give up.
+    clicked_mail: Option<((String, u32), f64)>,
     update_state: UpdateState,
     update_tx: Sender<update::UpdateEvent>,
     update_rx: Receiver<update::UpdateEvent>,
@@ -516,6 +518,7 @@ impl App {
             draft_backup: Default::default(),
             to_list: Rect::NOTHING,
             notify_asked: false,
+            clicked_mail: None,
             last_auto_sync: 0.0,
             sync_started: false,
             settings_page: SettingsPage::Accounts,
@@ -1271,6 +1274,7 @@ impl App {
         // the app is really up: from App::new the request is dropped without an answer.
         if !self.notify_asked && t > 0.5 {
             self.notify_asked = true;
+            notify::wake(ctx);
             if self.cfg.notify.on {
                 notify::request();
             }
@@ -1280,6 +1284,7 @@ impl App {
         self.tick(now, t);
         self.handle_sync_events(ctx, t);
         self.handle_search_events();
+        self.open_clicked(ctx, t);
         self.flush_moves(t);
         while let Ok(a) = self.menu_rx.try_recv() {
             self.menu_action(a, ctx, t);
@@ -4777,6 +4782,7 @@ fn main() -> eframe::Result<()> {
     if args.iter().any(|a| a == "--check-sync") {
         std::process::exit(sync::check_sync());
     }
+    notify::listen();
     let shot = args.iter().position(|a| a == "--screenshot").and_then(|i| args.get(i + 1).cloned());
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size([1360.0, 860.0])

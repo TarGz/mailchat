@@ -9,7 +9,7 @@
 //     rather than a crash: `cargo run` stays usable.
 //   * the bundle must be signed, ad-hoc is enough (`codesign -s - Lofimail.app`).
 use std::ptr::NonNull;
-use std::sync::mpsc;
+use std::sync::{mpsc, Mutex, OnceLock};
 use std::time::Duration;
 
 use block2::RcBlock;
@@ -19,9 +19,40 @@ use objc2::{define_class, msg_send, MainThreadOnly};
 use objc2_foundation::{MainThreadMarker, NSBundle, NSError, NSString};
 use objc2_user_notifications::{
     UNAuthorizationOptions, UNAuthorizationStatus, UNMutableNotificationContent, UNNotification,
-    UNNotificationPresentationOptions, UNNotificationRequest, UNNotificationSettings, UNNotificationSound,
+    UNNotificationPresentationOptions, UNNotificationRequest, UNNotificationResponse, UNNotificationSettings, UNNotificationSound,
     UNUserNotificationCenter, UNUserNotificationCenterDelegate,
 };
+
+/// The mail whose banner was clicked: (mailbox, IMAP uid). The app takes it on its next frame.
+static CLICKED: Mutex<Option<(String, u32)>> = Mutex::new(None);
+/// What draws that next frame.
+static WAKE: OnceLock<eframe::egui::Context> = OnceLock::new();
+
+/// The mail a banner is about, kept in the banner's identifier: "mail:<uid>:<time>:<mailbox>".
+fn target(id: &str) -> Option<(String, u32)> {
+    let mut p = id.strip_prefix("mail:")?.splitn(3, ':');
+    let uid = p.next()?.parse().ok()?;
+    p.next()?;
+    Some((p.next()?.to_string(), uid))
+}
+
+/// The clicked mail, once.
+pub fn clicked() -> Option<(String, u32)> {
+    CLICKED.lock().ok()?.take()
+}
+
+/// Clicks draw a frame of this window.
+pub fn wake(ctx: &eframe::egui::Context) {
+    let _ = WAKE.set(ctx.clone());
+}
+
+/// Before the app starts: a click that launches Lofimail is only told to a delegate that is
+/// already there.
+pub fn listen() {
+    if let Some(c) = center() {
+        install_delegate(&c);
+    }
+}
 
 // Without a delegate, macOS drops every banner while Lofimail is the front app: no error,
 // nothing in Notification Center. The delegate answers "show it anyway".
@@ -44,6 +75,21 @@ define_class!(
             handler.call((UNNotificationPresentationOptions::Banner
                 | UNNotificationPresentationOptions::List
                 | UNNotificationPresentationOptions::Sound,));
+        }
+
+        /// A click on a banner: macOS brings the app forward, the app opens the mail.
+        #[unsafe(method(userNotificationCenter:didReceiveNotificationResponse:withCompletionHandler:))]
+        fn did_receive(&self, _center: &UNUserNotificationCenter, response: &UNNotificationResponse, handler: &block2::DynBlock<dyn Fn()>) {
+            let id = response.notification().request().identifier().to_string();
+            if let Some(mail) = target(&id) {
+                if let Ok(mut c) = CLICKED.lock() {
+                    *c = Some(mail);
+                }
+                if let Some(ctx) = WAKE.get() {
+                    ctx.request_repaint();
+                }
+            }
+            handler.call(());
         }
     }
 );
@@ -152,7 +198,8 @@ pub fn open_system_settings() {
     let _ = std::process::Command::new("open").arg(url).spawn();
 }
 
-fn post(title: &str, body: &str, sound: bool) {
+/// `mail`: the one a click opens.
+fn post(title: &str, body: &str, sound: bool, mail: Option<(&str, u32)>) {
     let Some(c) = center() else {
         eprintln!("[notify] not bundled, banner dropped: {title}");
         return;
@@ -166,10 +213,11 @@ fn post(title: &str, body: &str, sound: bool) {
             content.setSound(Some(&UNNotificationSound::defaultSound()));
         }
     }
-    let id = NSString::from_str(&format!(
-        "mailchat-{}",
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0)
-    ));
+    let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+    let id = NSString::from_str(&match mail {
+        Some((mailbox, uid)) => format!("mail:{uid}:{ms}:{mailbox}"),
+        None => format!("mailchat-{ms}"),
+    });
     let req = unsafe { UNNotificationRequest::requestWithIdentifier_content_trigger(&id, &content, None) };
     let done = RcBlock::new(|err: *mut NSError| {
         if !err.is_null() {
@@ -180,23 +228,41 @@ fn post(title: &str, body: &str, sound: bool) {
     std::mem::forget(done);
 }
 
+/// A new mail to announce.
+pub struct Fresh {
+    pub who: String,
+    pub subject: String,
+    pub mailbox: String,
+    pub uid: Option<u32>,
+}
+
 /// One banner for one message, one counted banner for several: a stack of twenty is noise.
-pub fn announce(items: &[(String, String)], sound: bool) {
+pub fn announce(items: &[Fresh], sound: bool) {
     match items.len() {
         0 => {}
         1 => post(
-            if items[0].0.is_empty() { "New message" } else { &items[0].0 },
-            if items[0].1.is_empty() { "(no subject)" } else { &items[0].1 },
+            if items[0].who.is_empty() { "New message" } else { &items[0].who },
+            if items[0].subject.is_empty() { "(no subject)" } else { &items[0].subject },
             sound,
+            items[0].uid.map(|u| (items[0].mailbox.as_str(), u)),
         ),
         n => {
-            let who: Vec<&str> = items.iter().take(3).map(|(a, _)| a.as_str()).filter(|s| !s.is_empty()).collect();
-            post(&format!("{n} new messages"), &who.join(", "), sound);
+            let who: Vec<&str> = items.iter().take(3).map(|f| f.who.as_str()).filter(|s| !s.is_empty()).collect();
+            post(&format!("{n} new messages"), &who.join(", "), sound, None);
         }
     }
 }
 
 /// A banner on demand, to check that macOS shows them.
 pub fn test_banner(sound: bool) {
-    post("Lofimail", "Test banner: notifications work.", sound);
+    post("Lofimail", "Test banner: notifications work.", sound, None);
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_banner_says_which_mail_it_is_about() {
+        assert_eq!(super::target("mail:42:1766480000000:me@example.org"), Some(("me@example.org".into(), 42)));
+        assert_eq!(super::target("mailchat-1766480000000"), None);
+    }
 }

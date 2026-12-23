@@ -281,6 +281,28 @@ impl App {
         true
     }
 
+    /// A banner was clicked: its mail opens. The server can announce a mail before this Mac has
+    /// it, so the click waits for the sync, 30 s at most.
+    pub(super) fn open_clicked(&mut self, ctx: &egui::Context, t: f64) {
+        if let Some(mail) = crate::notify::clicked() {
+            self.clicked_mail = Some((mail, t + 30.0));
+        }
+        let Some(((mailbox, uid), until)) = self.clicked_mail.clone() else { return };
+        let ai = self.cfg.accounts.iter().position(|a| a.email.eq_ignore_ascii_case(&mailbox));
+        if let Some(i) = ai.and_then(|ai| in_inbox(&self.msgs, ai, uid)) {
+            let id = self.msgs[i].id;
+            self.clicked_mail = None;
+            self.settings_open = false;
+            self.go_inbox(None);
+            self.open_message(id);
+        } else if t > until {
+            self.clicked_mail = None;
+            self.toast(t, "That message is no longer in the Inbox", None);
+        } else {
+            ctx.request_repaint_after(std::time::Duration::from_secs(1));
+        }
+    }
+
     pub(super) fn sync_account(&mut self, ai: usize, ctx: &egui::Context) {
         let Some(acc) = self.cfg.accounts.get(ai).cloned() else { return };
         if matches!(self.acct_status.get(&acc.email), Some(AcctStatus::Syncing)) {
@@ -472,7 +494,7 @@ impl App {
         // notifying then would mean one banner per message: only announce once we have
         // synced this account before.
         let announce = matches!(self.acct_status.get(email), Some(AcctStatus::Ok { .. }));
-        let mut fresh: Vec<(String, String)> = Vec::new();
+        let mut fresh: Vec<crate::notify::Fresh> = Vec::new();
         let mut new = 0;
         let mut to_spam = Vec::new();
         for f in r.inbox_new {
@@ -486,7 +508,7 @@ impl App {
             } else if m.unread && (!self.cfg.notify.primary_only || m.bucket == Bucket::Primary) {
                 // Not if the server's channel showed it already.
                 if m.uid.map_or(true, |u| self.first_announce(email, u)) {
-                    fresh.push((m.from_name.clone(), m.subject.clone()));
+                    fresh.push(crate::notify::Fresh { who: m.from_name.clone(), subject: m.subject.clone(), mailbox: email.to_string(), uid: m.uid });
                 }
             }
             self.msgs.push(m);
@@ -718,11 +740,11 @@ impl App {
             CloudEvent::NewMail(mails) => {
                 let n = &self.cfg.notify;
                 let (on, sound, primary_only) = (n.on, n.sound, n.primary_only);
-                let mut items: Vec<(String, String)> = Vec::new();
+                let mut items: Vec<crate::notify::Fresh> = Vec::new();
                 for (mailbox, uid, who, subject, kind) in &mails {
                     // Not if this Mac's own sync showed it already.
                     if (!primary_only || kind == "people") && self.first_announce(mailbox, *uid) {
-                        items.push((who.clone(), subject.clone()));
+                        items.push(crate::notify::Fresh { who: who.clone(), subject: subject.clone(), mailbox: mailbox.clone(), uid: Some(*uid) });
                     }
                 }
                 if on && !items.is_empty() {
