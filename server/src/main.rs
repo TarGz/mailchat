@@ -12,6 +12,7 @@ mod crypto;
 mod db;
 mod events;
 mod fetch;
+mod find;
 mod mail;
 mod push;
 mod send;

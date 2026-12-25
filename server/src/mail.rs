@@ -76,7 +76,7 @@ pub async fn messages(State(app): State<App>, h: HeaderMap, Query(q): Query<List
     }
     let limit = q.limit.unwrap_or(50).clamp(1, 200);
     let now = crate::db::now();
-    let base = "AND (?2 IS NULL OR m.mailbox_id = ?2) AND (?3 IS NULL OR m.date < ?3) ";
+    let base = "AND m.found IS NULL AND (?2 IS NULL OR m.mailbox_id = ?2) AND (?3 IS NULL OR m.date < ?3) ";
     let mut params = vec![V::Integer(user), q.mailbox.map_or(V::Null, V::Integer), q.before.map_or(V::Null, V::Integer), V::Integer(now)];
     let db = app.db.lock().unwrap();
     let blocked = blocked_set(&db, user);
@@ -111,7 +111,9 @@ pub struct SearchQuery {
     limit: Option<usize>,
 }
 
-/// Mail of every folder whose sender, subject or preview has every word searched, newest first.
+/// Mail of every folder whose sender, subject or preview has every word searched, newest first,
+/// and what the mail servers themselves find, however old (find.rs), as the Mac app searches.
+/// A server that fails only loses its own results: the rest still come back.
 pub async fn search(State(app): State<App>, h: HeaderMap, Query(q): Query<SearchQuery>) -> Res {
     let user = user_of(&app, &h)?;
     let words: Vec<String> = q.q.split_whitespace().map(|w| w.to_lowercase()).collect();
@@ -119,11 +121,18 @@ pub async fn search(State(app): State<App>, h: HeaderMap, Query(q): Query<Search
         return Ok(Json(json!({ "messages": [] })));
     }
     let limit = q.limit.unwrap_or(50).clamp(1, 200);
+    let on_server: HashSet<i64> = {
+        let (app, words) = (app.clone(), words.clone());
+        tokio::task::spawn_blocking(move || crate::find::search(&app, user, &words)).await.unwrap_or_default()
+    };
     let db = app.db.lock().unwrap();
     let all = summaries(&app, &db, "ORDER BY m.date DESC", vec![user.into()])?;
     let found: Vec<Value> = all
         .into_iter()
-        .filter(|m| matches(&words, &[text(m, "from_name"), text(m, "from_addr"), text(m, "subject"), text(m, "preview")]))
+        .filter(|m| {
+            on_server.contains(&m["id"].as_i64().unwrap_or(-1))
+                || matches(&words, &[text(m, "from_name"), text(m, "from_addr"), text(m, "subject"), text(m, "preview")])
+        })
         .take(limit)
         .collect();
     Ok(Json(json!({ "messages": found })))
@@ -148,7 +157,7 @@ pub async fn folders(State(app): State<App>, h: HeaderMap) -> Res {
     let rows: Vec<(i64, String, bool, Vec<u8>, Option<i64>)> = db
         .prepare(
             "SELECT m.mailbox_id, m.folder, m.unread, m.from_addr, s.until FROM messages m JOIN mailboxes b ON b.id = m.mailbox_id
-             LEFT JOIN snoozes s ON s.message_id = m.id WHERE b.user_id = ?1",
+             LEFT JOIN snoozes s ON s.message_id = m.id WHERE b.user_id = ?1 AND m.found IS NULL",
         )
         .and_then(|mut q| q.query_map([user], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?.collect())
         .map_err(internal)?;

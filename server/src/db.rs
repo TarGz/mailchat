@@ -72,6 +72,9 @@ pub fn open(dir: &Path) -> Result<Connection, String> {
     // Bulk mail (List-Unsubscribe or Precedence header), for the sorting rule. NULL: not looked
     // at yet; fetch::backfill_bulk reads the mail already here once.
     let _ = c.execute("ALTER TABLE messages ADD COLUMN bulk INTEGER", []);
+    // When a search brought this mail from the server (find.rs), outside what the sync keeps.
+    // NULL: synced mail. Found mail shows in search, never in a folder list, and goes after a week.
+    let _ = c.execute("ALTER TABLE messages ADD COLUMN found INTEGER", []);
     c.execute_batch(
         "CREATE INDEX IF NOT EXISTS messages_by_folder ON messages (mailbox_id, folder, date DESC);
          -- Where each mailbox keeps its Sent, Drafts, Archive, Trash and Spam, as last seen.

@@ -21,7 +21,7 @@ pub struct Imap {
     pub username: String,
 }
 
-type Session = imap::Session<native_tls::TlsStream<std::net::TcpStream>>;
+pub(crate) type Session = imap::Session<native_tls::TlsStream<std::net::TcpStream>>;
 
 /// Connect with a time limit: each address gets 10 s, IPv4 first (from this server, IPv6 to
 /// some mail hosts hangs), and a server that stops answering is dropped after 60 s.
@@ -66,18 +66,18 @@ pub fn guess_server(email: &str) -> Option<&'static str> {
     })
 }
 
-struct New {
-    uid: u32,
-    from_name: String,
-    from_addr: String,
-    to: String,
-    subject: String,
-    date: i64,
-    preview: String,
-    unread: bool,
-    starred: bool,
-    bulk: bool,
-    raw: Vec<u8>,
+pub(crate) struct New {
+    pub uid: u32,
+    pub from_name: String,
+    pub from_addr: String,
+    pub to: String,
+    pub subject: String,
+    pub date: i64,
+    pub preview: String,
+    pub unread: bool,
+    pub starred: bool,
+    pub bulk: bool,
+    pub raw: Vec<u8>,
 }
 
 /// Mail sent to a list: it has an unsubscribe link or a Precedence header. Same test as the Mac.
@@ -85,7 +85,7 @@ pub fn is_bulk(msg: &mail_parser::Message) -> bool {
     msg.header("List-Unsubscribe").is_some() || msg.header("Precedence").is_some()
 }
 
-fn parse(f: &imap::types::Fetch) -> Option<New> {
+pub(crate) fn parse(f: &imap::types::Fetch) -> Option<New> {
     let uid = f.uid?;
     let raw = f.body().unwrap_or_default();
     let msg = mail_parser::MessageParser::default().parse(raw)?;
@@ -258,17 +258,22 @@ fn fetch_folder(app: &App, id: i64, s: &mut Session, folder: &str, name: &str, o
                 let unread = !f.flags().iter().any(|x| matches!(x, imap::types::Flag::Seen));
                 let starred = f.flags().iter().any(|x| matches!(x, imap::types::Flag::Flagged));
                 let _ = db.execute(
-                    "UPDATE messages SET unread = ?4, starred = ?5 WHERE mailbox_id = ?1 AND folder = ?2 AND uid = ?3",
+                    "UPDATE messages SET unread = ?4, starred = ?5, found = NULL WHERE mailbox_id = ?1 AND folder = ?2 AND uid = ?3",
                     rusqlite::params![id, folder, uid, unread, starred],
                 );
             }
         }
     }
-    // Mail no longer in this folder (moved, deleted elsewhere) goes.
+    // Mail no longer in this folder (moved, deleted elsewhere) goes. Mail a search brought
+    // from outside the window stays a week, so a result can still be opened.
     {
         let db = app.db.lock().unwrap();
+        let week_ago = crate::db::now() - 7 * 86400;
         for uid in known.difference(&window) {
-            let _ = db.execute("DELETE FROM messages WHERE mailbox_id = ?1 AND folder = ?2 AND uid = ?3", rusqlite::params![id, folder, uid]);
+            let _ = db.execute(
+                "DELETE FROM messages WHERE mailbox_id = ?1 AND folder = ?2 AND uid = ?3 AND (found IS NULL OR found < ?4)",
+                rusqlite::params![id, folder, uid, week_ago],
+            );
         }
     }
     notify(app, id, fresh);
