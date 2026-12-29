@@ -106,7 +106,9 @@ pub async fn add(State(app): State<App>, h: HeaderMap, Json(b): Json<Task>) -> R
         return Err(internal("the OpenTodo token can't be read"));
     }
     let title: String = if b.title.trim().is_empty() { "(no subject)".into() } else { b.title.chars().take(500).collect() };
-    let mut body: Value = json!({ "title": title, "description": b.description });
+    // For today: a task without a date waits unseen at the bottom of Later in TADAH.
+    let today = chrono::Utc::now().with_timezone(&chrono_tz::Europe::Paris).format("%Y-%m-%d").to_string();
+    let mut body: Value = json!({ "title": title, "description": b.description, "due": { "date": today } });
     if let Some(id) = b.message_id.as_ref().filter(|i| !i.is_empty() && i.len() <= 512) {
         body["origin"] = json!({ "kind": "email", "id": id, "title": title });
     }

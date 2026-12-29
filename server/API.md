@@ -279,7 +279,7 @@ the server it was made on). → `{"ok": true, "has_token": true}`
 ```json
 {"title": "Subject", "description": "From …", "message_id": "<…@…>", "key": "lofimail-…"}
 ```
-The server posts the task to OpenTodo (`POST /api/v1/tasks`). `message_id` and `key` are
+The server posts the task to OpenTodo (`POST /api/v1/tasks`), due today (Paris). `message_id` and `key` are
 optional; the same `key` twice gives one task. → `{"ok": true}`. Not set: 400. OpenTodo
 refused or unreachable: 502 with its reason (never 401).
 
