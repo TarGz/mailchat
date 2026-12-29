@@ -116,6 +116,12 @@ pub async fn add(State(app): State<App>, h: HeaderMap, Json(b): Json<Task>) -> R
     tokio::task::spawn_blocking(move || post(&url, &token, key.as_deref(), &body)).await.map_err(internal)?.map(|_| Json(json!({ "ok": true })))
 }
 
+/// The same mail added again another day: its key is known, only the due date differs. One mail
+/// stays one task. The other refusals (a task deleted for good) are still told.
+fn already_there(answer: &str) -> bool {
+    answer.contains("idempotency_conflict") && !answer.contains("permanently deleted")
+}
+
 fn post(base: &str, token: &str, key: Option<&str>, body: &Value) -> Result<(), (StatusCode, Json<Value>)> {
     let gate = StatusCode::BAD_GATEWAY;
     // IPv4 only, as for the mail servers: this machine's IPv6 route is not to be trusted.
@@ -134,7 +140,11 @@ fn post(base: &str, token: &str, key: Option<&str>, body: &Value) -> Result<(), 
     if r.status().is_success() {
         return Ok(());
     }
-    let msg = r.json::<Value>().ok().and_then(|v| v["error"]["message"].as_str().map(String::from)).unwrap_or_default();
+    let text = r.text().unwrap_or_default();
+    if already_there(&text) {
+        return Ok(());
+    }
+    let msg = serde_json::from_str::<Value>(&text).ok().and_then(|v| v["error"]["message"].as_str().map(String::from)).unwrap_or_default();
     println!("[todo] OpenTodo answered {code}");
     Err(fail(
         gate,
@@ -144,4 +154,14 @@ fn post(base: &str, token: &str, key: Option<&str>, body: &Value) -> Result<(), 
             _ => format!("OpenTodo answered {code}: {msg}"),
         },
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_same_mail_another_day_is_already_there() {
+        assert!(super::already_there(r#"{"error":{"code":"idempotency_conflict","message":"this Idempotency-Key was already used for a create with different content; nothing was changed (use a new key)"}}"#));
+        assert!(!super::already_there(r#"{"error":{"code":"idempotency_conflict","message":"this Idempotency-Key was used for an entity that has since been permanently deleted; use a new key"}}"#));
+        assert!(!super::already_there(r#"{"error":{"code":"unauthorized","message":"bad token"}}"#));
+    }
 }

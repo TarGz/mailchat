@@ -1,8 +1,15 @@
 // Lofimail version. Must match `version` in app/Cargo.toml, which the binary reads.
 // Every commit bumps both together and adds an entry at the top of CHANGELOG.
-const VERSION = "0.41.1";
+const VERSION = "0.41.2";
 
 const CHANGELOG = [
+  {
+    version: "0.41.2",
+    date: "2026-12-29",
+    changes: [
+      "Add to todo: the same mail added again another day stays one task, without an error (server)",
+    ],
+  },
   {
     version: "0.41.1",
     date: "2026-12-29",
