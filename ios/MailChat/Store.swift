@@ -331,7 +331,9 @@ final class Store {
     private(set) var settling: Set<Int64> = []
 
     private func settle(_ ids: [Int64]) {
-        settling.formUnion(ids)
+        // Animated, like the rest of the move: changed bare, the List dropped the row at once and
+        // the next mail jumped into place behind the sliding row (Targz, 2026-12-31).
+        withAnimation(Store.leaving) { settling.formUnion(ids) }
         Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(400))
             withAnimation(Store.leaving) { self?.settling.subtract(ids) }

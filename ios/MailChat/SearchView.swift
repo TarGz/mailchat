@@ -51,9 +51,11 @@ struct SearchView: View {
     }
 
     var body: some View {
-        let cmds = commands, hits = results.compactMap(store.current)
-        // Still waiting for the server: no "No results" yet.
+        let cmds = commands
+        // Still waiting for the server: no "No results" yet, and not the last search's mail either,
+        // which stayed on screen under the new words (Targz, 2026-12-31).
         let waiting = found != q.trimmingCharacters(in: .whitespaces)
+        let hits = waiting ? [] : results.compactMap(store.current)
         VStack(spacing: 0) {
             HStack(spacing: 10) {
                 RoundButton(icon: "chevron.left") { dismiss() }
@@ -89,6 +91,16 @@ struct SearchView: View {
                     }
                 }
                 if !q.isEmpty {
+                    if waiting {
+                        // The server also asks the mail servers now: a search can take a few seconds.
+                        HStack(spacing: 10) {
+                            ProgressView().controlSize(.small).tint(pal.muted)
+                            Text("Searching all mailboxes…").font(.system(size: 13)).foregroundStyle(pal.muted)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading).padding(.top, cmds.isEmpty ? 0 : 14).padding(.bottom, 14)
+                        .wideRow().listRowBackground(Color.clear)
+                        .transition(.opacity)
+                    }
                     if cmds.isEmpty && !waiting {
                         Text("\(hits.count) result\(hits.count == 1 ? "" : "s") · all mailboxes and folders")
                             .font(.system(size: 13)).foregroundStyle(pal.muted)
