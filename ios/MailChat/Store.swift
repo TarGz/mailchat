@@ -322,13 +322,26 @@ final class Store {
 
     /// What the home shows: a tab of the Inbox, or the chosen folder's mail, newest first.
     func list(_ tab: Tab) -> [Mail] {
-        folder == "inbox" ? inbox(tab) : folderMail.filter { !hidden.contains($0.id) }
+        (folder == "inbox" ? inbox(tab) : folderMail.filter { !hidden.contains($0.id) }).filter { !settling.contains($0.id) }
+    }
+
+    /// Mail that just left a list by a swipe: kept out of every list while its row slides out and
+    /// the gap closes, then let into Read or Archived. Without it the mail popped up in the fold
+    /// below before the next one had moved up (Targz, 2026-12-31).
+    private(set) var settling: Set<Int64> = []
+
+    private func settle(_ ids: [Int64]) {
+        settling.formUnion(ids)
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(400))
+            withAnimation(Store.leaving) { self?.settling.subtract(ids) }
+        }
     }
 
     /// The Archived fold: mail archived here and not yet on the server first, then the server's
     /// archive, newest first, in the chosen mailbox.
     var archived: [Mail] {
-        let here = all.filter { pending["\($0.id) move"] == "archive" }
+        let here = all.filter { pending["\($0.id) move"] == "archive" && !settling.contains($0.id) }
         let ids = Set(here.map(\.id))
         return (here + archivedMail.filter { !ids.contains($0.id) && !hidden.contains($0.id) })
             .filter { only == nil || $0.mailboxId == only }
@@ -495,6 +508,7 @@ final class Store {
             return
         }
         let ids = ids(m)
+        settle(ids)
         withAnimation(Store.leaving) { hidden.formUnion(ids) }
         toast = Toast(text: text) { [weak self] in
             withAnimation { self?.hidden.subtract(ids) }
@@ -507,6 +521,8 @@ final class Store {
     func setRead(_ m: Mail, _ read: Bool, token: String?) {
         let ids = thread(m).filter { $0.folder == m.folder && $0.unread == read }.map(\.id)
         guard !ids.isEmpty else { return }
+        // On the home it leaves its list (new → Read, or back): it waits for the gap to close.
+        if m.folder == "inbox" && folder == "inbox" { settle(ids) }
         change(Set(ids)) { $0.unread = !read }
         send(ids, read ? "read" : "unread", token)
     }
