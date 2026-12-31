@@ -192,11 +192,13 @@ struct InboxView: View {
     }
 
     private func row(_ m: Mail, _ list: [Mail], first: Bool, last: Bool) -> some View {
-        MailRow(m: m)
+        // A Button, not .onTapGesture: a tap gesture on a List row fights the row's own swipe
+        // and the drag lags behind the finger (Targz, 2026-12-31).
+        Button { router.open(m, in: list, store: store, token: session.token) } label: { MailRow(m: m) }
+            .buttonStyle(.plain)
             .padding(.top, first ? 4 : 0).padding(.bottom, last ? 4 : 0)
             .wideRow()
             .listRowBackground(ListCard(first: first, last: last))
-            .onTapGesture { router.open(m, in: list, store: store, token: session.token) }
             .modifier(MailSwipes(m: m))
     }
 

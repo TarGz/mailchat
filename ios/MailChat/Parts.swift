@@ -103,8 +103,22 @@ extension String {
     /// mail writes a link as "label<https://…>": the label becomes the link, the <…> goes.
     var linked: AttributedString {
         // "( https://… )" around an address: the brackets go, the address is shortened below.
-        var plain = self.replacingOccurrences(of: "\\(\\s*(https?://[^\\s)]+)\\s*\\)", with: "$1", options: .regularExpression)
+        var plain = self
         var labelled: [(String, URL)] = []
+        // Markdown links, as newsletters write their text part: "[^**Read Online**^](https://…)".
+        // The words stay and become the link; the brackets, the ^ and the ** go.
+        if let re = try? NSRegularExpression(pattern: "\\^?\\[([^\\]\\n]+)\\]\\((https?://[^)\\s]+)\\)\\^?") {
+            let ns = plain as NSString
+            for m in re.matches(in: plain, range: NSRange(location: 0, length: ns.length)).reversed() {
+                let label = ns.substring(with: m.range(at: 1))
+                    .replacingOccurrences(of: "[\\^*_]", with: "", options: .regularExpression)
+                    .trimmingCharacters(in: .whitespaces)
+                if let url = URL(string: ns.substring(with: m.range(at: 2))), !label.isEmpty { labelled.append((label, url)) }
+                plain = (plain as NSString).replacingCharacters(in: m.range, with: label)
+            }
+        }
+        // After the Markdown links, which need their brackets.
+        plain = plain.replacingOccurrences(of: "\\(\\s*(https?://[^\\s)]+)\\s*\\)", with: "$1", options: .regularExpression)
         if let re = try? NSRegularExpression(pattern: "([^\\s<>]+)<(https?://[^>\\s]+)>") {
             let ns = plain as NSString
             for m in re.matches(in: plain, range: NSRange(location: 0, length: ns.length)).reversed() {

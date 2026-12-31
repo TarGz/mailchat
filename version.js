@@ -1,8 +1,16 @@
 // Lofimail version. Must match `version` in app/Cargo.toml, which the binary reads.
 // Every commit bumps both together and adds an entry at the top of CHANGELOG.
-const VERSION = "0.42.0";
+const VERSION = "0.42.1";
 
 const CHANGELOG = [
+  {
+    version: "0.42.1",
+    date: "2026-12-31",
+    changes: [
+      "iPhone/iPad: a mail row opens with a button instead of a tap gesture, which fought the swipe and slowed the drag",
+      "iPhone/iPad: Text mode shows a newsletter's Markdown links ([^**Read Online**^](url)) as their words, linked",
+    ],
+  },
   {
     version: "0.42.0",
     date: "2026-12-31",

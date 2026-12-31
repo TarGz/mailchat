@@ -194,10 +194,11 @@ struct WideHome: View {
     }
 
     private func row(_ m: Mail, _ all: [Mail], _ narrow: Bool, first: Bool, last: Bool) -> some View {
-        WideRow(m: m, narrow: narrow)
+        // A Button, not .onTapGesture: see InboxView.row.
+        Button { router.open(m, in: all, store: store, token: session.token) } label: { WideRow(m: m, narrow: narrow) }
+            .buttonStyle(.plain)
             .wideRow()
             .listRowBackground(card(first: first, last: last))
-            .onTapGesture { router.open(m, in: all, store: store, token: session.token) }
             .modifier(MailSwipes(m: m))
     }
 }
