@@ -32,6 +32,8 @@ struct ReaderView: View {
     @State private var source: Source?
     /// Show the plain text instead of the HTML; kept for every mail.
     @AppStorage("plainText") private var plain = false
+    /// A conversation shows its mails as designed (HTML) instead of chat bubbles; kept for every one.
+    @AppStorage("conversationHTML") private var conversationHTML = false
     /// Opened on an unread mail: only unread mails come next; after the last one, back to the list.
     @State private var unreadRun: Bool?
 
@@ -144,6 +146,13 @@ struct ReaderView: View {
                 .background(pal.card, in: Capsule()).cardShadow(pal)
             }
             if m.count > 1 {
+                // Every mail has the switch, a conversation too (Targz, 2026-12-31).
+                HStack(spacing: 0) {
+                    viewChoice("HTML", conversationHTML) { conversationHTML = true }
+                    viewChoice("Text", !conversationHTML) { conversationHTML = false }
+                }
+                .padding(3)
+                .background(pal.faint, in: Capsule())
                 RoundButton(icon: "ellipsis") { withAnimation(.snappy(duration: 0.2)) { menu = .top } }
                     .accessibilityLabel("More")
             } else if both {
@@ -746,6 +755,9 @@ struct ConversationBody: View {
     @Environment(\.pal) private var pal
     let thread: [Mail]
     @State private var texts: [Int64: String] = [:]
+    /// Each mail's HTML, when it has one: shown instead of the bubble when the switch says HTML.
+    @State private var htmls: [Int64: String] = [:]
+    @AppStorage("conversationHTML") private var asHTML = false
     /// The mail whose original is shown in a sheet.
     @State private var original: Mail?
 
@@ -753,6 +765,21 @@ struct ConversationBody: View {
         VStack(spacing: 14) {
             ForEach(thread) { m in
                 let mine = store.isMine(m.fromAddr)
+                if asHTML, let html = htmls[m.id] {
+                    // The mail as designed, full width: a bubble is too narrow for a layout.
+                    VStack(alignment: .leading, spacing: 8) {
+                        HTMLView(html: html, safe: m.folder == "spam")
+                        HStack(spacing: 10) {
+                            Text("\(m.who) · \(m.date.shortLabel)")
+                            Button("Original") { original = m }.buttonStyle(.plain).fontWeight(.semibold)
+                        }
+                        .font(.system(size: 12)).foregroundStyle(pal.muted)
+                    }
+                    .padding(12)
+                    .background(pal.card, in: RoundedRectangle(cornerRadius: 20))
+                    .cardShadow(pal)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                } else {
                 VStack(alignment: .leading, spacing: 6) {
                     // A mail with nothing but a signature: its subject stands for it.
                     let own = texts[m.id] ?? m.preview
@@ -770,6 +797,7 @@ struct ConversationBody: View {
                 .cardShadow(pal)
                 .frame(maxWidth: 278, alignment: mine ? .trailing : .leading)
                 .frame(maxWidth: .infinity, alignment: mine ? .trailing : .leading)
+                }
             }
         }
         .sheet(item: $original) { m in
@@ -784,6 +812,7 @@ struct ConversationBody: View {
             for m in thread where texts[m.id] == nil {
                 if let full = try? await store.full(m.id, token: token) {
                     texts[m.id] = Self.ownText(full.plain.isEmpty ? m.preview : full.plain)
+                    if let h = full.html, !h.isEmpty { htmls[m.id] = h }
                 }
             }
         }

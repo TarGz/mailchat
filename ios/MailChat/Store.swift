@@ -484,6 +484,9 @@ final class Store {
         for id in ids where known[id] != nil { f(&known[id]!) }
     }
 
+    /// One movement for every mail that leaves a list: short, no bounce, the same everywhere.
+    static let leaving: Animation = .snappy(duration: 0.28, extraBounce: 0)
+
     private func remove(_ m: Mail, _ action: String, _ text: String, _ token: String?) {
         // Already there (Delete in Trash…): the server would do nothing, so nothing moves.
         let target = action == "notspam" ? "inbox" : action
@@ -492,7 +495,7 @@ final class Store {
             return
         }
         let ids = ids(m)
-        withAnimation { hidden.formUnion(ids) }
+        withAnimation(Store.leaving) { hidden.formUnion(ids) }
         toast = Toast(text: text) { [weak self] in
             withAnimation { self?.hidden.subtract(ids) }
             // Undo before it reached the server: it never goes.

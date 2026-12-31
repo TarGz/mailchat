@@ -208,14 +208,19 @@ struct MailSwipes: ViewModifier {
 
     /// Swipe right: Archive and Spam on the left, one tap each (no full swipe, so no Spam by
     /// mistake). Swipe left: Read on the right (Unread on a read mail); the mail goes into Read.
+    ///
+    /// Every one of them takes the row out of the list it is in, so each says so (role
+    /// .destructive): the List then slides the row out with the swipe, in one movement. Without it
+    /// the swipe closed first, then the row vanished on a second, different animation, and the
+    /// rows under it jumped up: the lag Targz saw (2026-12-31).
     func body(content: Content) -> some View {
         content
             .swipeActions(edge: .leading, allowsFullSwipe: false) {
-                Button { store.archive(m, token: session.token) } label: { Label("Archive", systemImage: "archivebox") }.tint(pal.pill)
-                Button { store.spam(m, token: session.token) } label: { Label("Spam", systemImage: "xmark.octagon") }.tint(pal.red)
+                Button(role: m.folder == "archive" ? nil : .destructive) { store.archive(m, token: session.token) } label: { Label("Archive", systemImage: "archivebox") }.tint(pal.pill)
+                Button(role: m.folder == "spam" ? nil : .destructive) { store.spam(m, token: session.token) } label: { Label("Spam", systemImage: "xmark.octagon") }.tint(pal.red)
             }
             .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                Button { withAnimation(.snappy) { store.setRead(m, m.unread, token: session.token) } } label: {
+                Button(role: m.folder == "inbox" ? .destructive : nil) { withAnimation(Store.leaving) { store.setRead(m, m.unread, token: session.token) } } label: {
                     Label(m.unread ? "Read" : "Unread", systemImage: m.unread ? "checkmark" : "envelope.badge")
                 }
                 .tint(m.unread ? pal.green : pal.blue)
